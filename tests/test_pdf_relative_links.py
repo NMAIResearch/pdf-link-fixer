@@ -1,6 +1,7 @@
 """Purpose: pdf_relative_links.py reads PDF link targets through a strict validator and a second reader (poppler's pdfinfo)
-and fails closed on local targets, file-opening actions and PDFs it cannot read fully; it rewrites file:// links in place
-without changing their destination. Synthetic PDFs only; writes only into temporary folders. Needs poppler-utils."""
+and fails closed on local targets, file-opening actions and PDFs it cannot read fully; it rewrites file:// links in place,
+and a link to a file below the PDF's folder still leads there. Synthetic PDFs only; writes only into temporary folders.
+Needs poppler-utils."""
 import importlib.util
 import io
 import json
@@ -13,6 +14,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
+from urllib.parse import quote, unquote_to_bytes
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOL = Path(os.environ.get("PDF_LINKS_TEST_SOURCE", str(ROOT / "pdf_relative_links.py")))
@@ -154,6 +156,7 @@ class Rewrite(Folder):
             ("wrong count", "expected 2 local file links, found 1", minimal_pdf([b"file:///var/home/someone/x/FORECASTS.md"]), 2),
             ("hexadecimal string", "cannot be rewritten", minimal_pdf([b"file:///var/home/someone/x/FORECASTS.md"], uri_form="hex"), 1),
             ("escaped literal", "cannot be rewritten", make_pdf([link(b"(file:///tmp/\\101.md)")]), 1),
+            ("escaped backslash", "cannot be rewritten", make_pdf([link(b"(file:///tmp/a\\\\(b\\\\).md)")]), 1),
             ("indirect string", "cannot be rewritten", make_pdf([link(b"7 0 R")], [b"(file:///tmp/A.md)"]), 1),
             ("unbalanced result", "unbalanced parentheses", make_pdf([link(b"(file:///tmpa/(b/c)d.md)")]), 1),
             ("host without a path", "no file name to keep", make_pdf([link(b"(file://server)")]), 1),
@@ -177,6 +180,118 @@ class Rewrite(Folder):
         with self.assertRaisesRegex(SystemExit, "refusing to overwrite"):
             tool.fix(src, out, self.dir / "record.json", 1)
         self.assertEqual(out.read_bytes(), b"existing")
+
+
+class Destination(Folder):
+    """Links to files that exist: where they lead after fix."""
+
+    def make(self, name):
+        path = self.dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+        return path
+
+    def uri(self, path, tail=b""):
+        """The link as Chromium writes it: percent-encoded, with a backslash before each parenthesis."""
+        return b"file://" + quote(str(path), safe="/()").encode("ascii").replace(b"(", b"\\(").replace(b")", b"\\)") + tail
+
+    def fix(self, folder, uris, expected=None):
+        src = self.write(folder + "/in.pdf", minimal_pdf(uris))
+        out, record = src.with_name("out.pdf"), src.with_name("record.json")
+        for old in (out, record):
+            old.unlink(missing_ok=True)
+        with redirect_stdout(io.StringIO()):
+            tool.fix(src, out, record, len(uris) if expected is None else expected)
+        self.assertEqual(run_check(src.parent, "out.pdf")[0], 0)
+        return out, json.loads(record.read_text(encoding="utf-8"))["links_rewritten"]
+
+    def assert_leads_to(self, out, files):
+        values = [t["value"] for t in tool.analyse(out.read_bytes())["targets"]]
+        self.assertEqual(len(values), len(files))
+        for value, file in zip(values, files):
+            reached = os.path.join(os.fsencode(out.parent), unquote_to_bytes(re.split(rb"[?#]", value)[0]))
+            self.assertTrue(os.path.samefile(reached, file), value)
+
+    def test_a_link_below_the_folder_keeps_its_path_from_there(self):
+        files = [self.make(n) for n in ("my paper/NOTES.md", "my paper/data/table.csv", "my paper/ch1/index.md", "my paper/ch2/index.md",
+                                        "my paper/ch2/my notes/a.md")]
+        out, names = self.fix("my paper", [self.uri(f) for f in files])
+        self.assertEqual(names, ["NOTES.md", "data/table.csv", "ch1/index.md", "ch2/index.md", "ch2/my%20notes/a.md"])
+        self.assert_leads_to(out, files)
+        self.assertNotIn(b"my%20paper", out.read_bytes())
+
+    def test_a_link_to_a_folder_below_is_kept(self):
+        folder = self.make("paper/docs/NOTES.md").parent
+        out, names = self.fix("paper", [self.uri(folder, b"/")])
+        self.assertEqual(names, ["docs/"])
+        self.assert_leads_to(out, [folder])
+
+    def test_another_spelling_of_the_folder_still_matches(self):
+        file = self.make("paper/docs/NOTES.md")
+        (self.dir / "other").symlink_to(self.dir / "paper", target_is_directory=True)
+        uris = [self.uri(self.dir / "other/docs/NOTES.md"), self.uri(file)]
+        out, names = self.fix("paper", uris)
+        self.assertEqual(names, ["docs/NOTES.md"] * 2)
+        self.assert_leads_to(out, [file, file])
+        out, names = self.fix("other", uris)
+        self.assertEqual(names, ["docs/NOTES.md"] * 2)
+
+    def test_a_link_elsewhere_keeps_only_the_file_name(self):
+        self.make("paper/docs/NOTES.md")
+        _, names = self.fix("paper", [self.uri(self.dir / "elsewhere/docs/OTHER.md"), b"file:///no/such/folder/GONE.md"])
+        self.assertEqual(names, ["OTHER.md", "GONE.md"])
+
+    def test_two_files_that_would_share_one_link_are_refused(self):
+        self.make("paper/index.md")
+        for first, second in (("ch1/index.md", "ch2/index.md"), ("paper/index.md", "ch1/index.md")):
+            with self.subTest(first=first, second=second):
+                with self.assertRaisesRegex(SystemExit, "^'index.md': .*two .*files"):
+                    self.fix("paper", [self.uri(self.dir / first), self.uri(self.dir / second)])
+                self.assertEqual(sorted(p.name for p in (self.dir / "paper").iterdir()), ["in.pdf", "index.md"])
+        _, names = self.fix("paper", [self.uri(self.dir / "ch1/index.md"), self.uri(self.dir / "ch1/index.md", b"?page=2")])
+        self.assertEqual(names, ["index.md"] * 2)
+
+    def test_escaped_parentheses_in_a_file_name(self):
+        files = [self.make("paper/Report (final).pdf"), self.make("paper/NOTES.md"), self.make("paper/old :)/a.md")]
+        uris = [self.uri(f) for f in files]
+        self.assertIn(b"Report%20\\(final\\).pdf", uris[0])
+        out, names = self.fix("paper", uris)
+        self.assertEqual(names, ["Report%20(final).pdf", "NOTES.md", "old%20%3A)/a.md"])
+        self.assertIn(b"/Report%20\\(final\\).pdf", out.read_bytes())
+        self.assert_leads_to(out, files)
+
+    def test_escaped_parentheses_in_a_folder_above(self):
+        file = self.make("paper (1)/docs/NOTES.md")
+        out, names = self.fix("paper (1)", [self.uri(file)])
+        self.assertEqual(names, ["docs/NOTES.md"])
+        self.assert_leads_to(out, [file])
+
+    def test_each_refusal_of_a_link_names_it_and_no_folder_above(self):
+        odd = b"file:///home/someone/xy/NOTES.md#part2"
+        cases = [(link(b"(" + (odd if (len(odd) - len(b"NOTES.md#part2")) % 2 else odd.replace(b"xy", b"x")) + b")"), "'NOTES.md': .*existing fragment"),
+                 (link(b"(file:///home/someone/(b/c)d.md)"), r"'c\)d.md': .*unbalanced"),
+                 (link(b"(file:///home/someone/docs/)"), "'docs': .*ends in a slash"),
+                 (link(b"<" + b"file:///home/someone/A.md".hex().encode("ascii") + b">"), "'A.md': .*cannot be rewritten"),
+                 (link(b"(C:\\\\Users\\\\someone\\\\A.md)"), "'A.md': .*cannot be rewritten"),
+                 (link(b"(/home/someone/A.md?x=/home/someone)"), "'A.md': .*cannot be rewritten")]
+        for annot, message in cases:
+            with self.subTest(annot=annot):
+                src = self.write("in.pdf", make_pdf([link(b"(file:///home/someone/GOOD.md)"), annot]))
+                with self.assertRaisesRegex(SystemExit, "^" + message) as caught:
+                    tool.fix(src, self.dir / "out.pdf", self.dir / "record.json", 2)
+                self.assertNotIn("someone", str(caught.exception))
+                self.assertFalse((self.dir / "out.pdf").exists())
+
+    def test_a_record_that_cannot_be_written_leaves_no_pdf(self):
+        src = self.write("in.pdf", minimal_pdf([b"file:///home/someone/A.md"]))
+        out = self.dir / "out.pdf"
+        for record in (self.dir / "missing" / "record.json", out, self.dir / "x" / ".." / "out.pdf"):
+            with self.subTest(record=record):
+                with self.assertRaisesRegex(SystemExit, "record needs"):
+                    tool.fix(src, out, record, 1)
+                self.assertFalse(out.exists())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(tool.fix(src, out, self.dir / "record.json", 1), 0)
 
 
 class Check(Folder):
@@ -338,7 +453,7 @@ class Check(Folder):
                               timeout=60, env={"PATH": str(self.dir)})
         result = json.loads(done.stdout)["results"][0]
         self.assertEqual((done.returncode, result["status"], result["unsupported"]),
-                         (1, "incomplete", ["the independent link reader could not run"]))
+                         (1, "incomplete", ["the independent link reader (pdfinfo, from poppler) could not run"]))
         with mock.patch.object(tool, "second_reader", return_value=[b"file:///tmp/A.pdf"]):
             found = tool.analyse(minimal_pdf([b"https://example.org/"]))
         self.assertEqual(found["unsupported"], {"the two link readers disagree"})
@@ -384,6 +499,10 @@ class Check(Folder):
         self.write("ok.pdf", minimal_pdf(uris))
         code, report, _ = run_check(self.dir, "ok.pdf")
         self.assertEqual((code, report["status"], report["results"][0]["uri_targets"], report["results"][0]["local_targets"]), (0, "pass", 7, 0))
+
+    def test_web_links_in_raw_utf8_pass(self):
+        code, result = self.check_one(minimal_pdf(["https://example.org/Åre".encode(), "https://example.org/ход".encode()]))
+        self.assertEqual((code, result["status"], result["unsupported"]), (0, "pass", []))
 
     def test_file_opening_actions_fail(self):
         # Each action carries the keys poppler needs to read it, so the action alone decides the result.

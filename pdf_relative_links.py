@@ -27,27 +27,31 @@ and, when it fails, fix; a publication gate can run check on every shipped PDF. 
       VOCABULARY. Exit 0 only when every PDF passes.
 
   fix IN.pdf OUT.pdf RECORD.json EXPECTED_COUNT
-      Rewrites each file:// target held in a direct literal string without escapes as a relative reference of the same byte
-      length: "./" repeated, then the last segment of the link's path as written (still percent-encoded), then its query and
-      fragment unchanged. When the padding is odd, an empty fragment "#" is added if the link has none; a link that already
-      has a fragment and odd padding is refused. No object moves, so the cross-reference table stays valid. Refuses to
-      overwrite OUT.pdf or RECORD.json; refuses an incomplete PDF, a file-opening action, a PDF that sets a document base and
-      any local target it cannot rewrite; and fails unless exactly EXPECTED_COUNT links are rewritten, every replacement keeps
-      its length and its parentheses balanced, no byte outside the rewritten strings changes and the result checks clean.
+      Rewrites each file:// target held in a direct literal string with no escapes but \\( and \\) as a relative reference of
+      the same byte length: "./" repeated, then the part of the link's path below the folder of IN.pdf, or only its last
+      segment when it lies elsewhere, as written (still percent-encoded), then its query and fragment unchanged. When the
+      padding is odd, an empty fragment "#" is added if the link has none; a link that already has a fragment and odd padding
+      is refused. No object moves, so the cross-reference table stays valid. Refuses to overwrite OUT.pdf or RECORD.json;
+      refuses an incomplete PDF, a file-opening action, a PDF that sets a document base, any local target it cannot rewrite
+      and links to two different files that would become the same link; and fails unless exactly EXPECTED_COUNT links are
+      rewritten, every replacement keeps its length and its parentheses balanced, no byte outside the rewritten strings
+      changes and the result checks clean. A refusal of one link names the last part of its path.
 
   vocabulary
       Prints the fixed words that check may report (VOCABULARY), as JSON.
 
-The report names PDFs as the caller gave them and the rewrite record names them by file name; review both before
-sharing them. An unexpected error prints only its class, never its message or a path, and exits 2.
+The report names PDFs as the caller gave them; the rewrite record names them by file name and lists the kept part of each
+link. Review both before sharing them. An unexpected error prints only its class, never its message or a path, and exits 2.
 Limits: PDFs with object or cross-reference streams, encryption, incremental updates or indirect stream lengths are
 reported incomplete; JavaScript is not inspected."""
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote_to_bytes
 
 WHITESPACE = b"\x00\t\n\x0c\r "
 DELIMITERS = b"()<>[]{}/%"
@@ -71,8 +75,8 @@ UNSUPPORTED = (
     "a stream length that is not a direct integer", "a stream whose length does not match", "malformed syntax", "a number too long",
     "nesting too deep", "an object or cross-reference stream", "encryption", "a /URI value that is not a string",
     "a /URI reference to a missing object", "an action or type given by a missing or unreadable object",
-    "the file could not be read", "the independent link reader could not run", "the two link readers disagree",
-    "the independent link reader reported an error")
+    "the file could not be read", "the independent link reader (pdfinfo, from poppler) could not run",
+    "the two link readers disagree", "the independent link reader reported an error")
 LOCAL_KINDS = ("absolute path", "drive path", "file link", "home path", "UNC path")
 VOCABULARY = {"unsupported": UNSUPPORTED, "local_kinds": LOCAL_KINDS, "file_opening_actions": FILE_ACTIONS}
 
@@ -446,7 +450,7 @@ def second_reader(data):
         return None
     if done.stderr.strip():
         raise Unreadable("the independent link reader reported an error")
-    lines = done.stdout.decode("latin-1").splitlines()
+    lines = done.stdout.decode("latin-1").replace("\r\n", "\n").split("\n")
     if done.returncode != 0 or not lines or lines[0].split()[:3] != ["Page", "Type", "URL"]:
         return None
     column, urls = lines[0].index("URL"), []
@@ -483,7 +487,7 @@ def analyse(data):
         found["unsupported"].add(str(error))
         return found
     if urls is None:
-        found["unsupported"].add("the independent link reader could not run")
+        found["unsupported"].add("the independent link reader (pdfinfo, from poppler) could not run")
     elif sum(1 for u in urls if local_kind(u)) > len(found["local"]):
         found["unsupported"].add("the two link readers disagree")
     return found
@@ -508,8 +512,30 @@ def check(paths):
     return 0 if status == "pass" else 1
 
 
-def replacement_for(old):
-    """A same-length relative reference to the last segment of a file link's path, with its query and fragment unchanged."""
+def unescaped(raw):
+    """The raw content of a literal string without the backslash before each escaped parenthesis."""
+    return re.sub(rb"\\([()])", rb"\1", raw)
+
+
+def label(value):
+    """The last part of a link's path, for a message that shows no folder above it."""
+    path = re.split(rb"[?#]", value, maxsplit=1)[0].rstrip(b"\\/")
+    return ascii(re.split(rb"[\\/]", path)[-1].decode("latin-1"))
+
+
+def below(path, folder):
+    """The part of a file link's path that lies below the folder, or only its last segment when it lies elsewhere."""
+    parts = path.split(b"/")
+    for n in range(1, len(parts)):
+        above = unquote_to_bytes(unescaped(b"/".join(parts[:-n]))) or b"/"
+        if os.path.isdir(above) and os.path.samefile(above, folder):
+            return b"/".join(parts[-n:])
+    return parts[-1]
+
+
+def replacement_for(old, folder):
+    """For the raw content of a file link: a same-length relative reference to the part of its path that is kept, with its
+    query and fragment unchanged; that part, for the record; and the file the link leads to."""
     rest = old[old.index(b":") + 1:]
     hash_at = rest.find(b"#")
     fragment = rest[hash_at:] if hash_at >= 0 else b""
@@ -520,10 +546,10 @@ def replacement_for(old):
     if path.startswith(b"//"):
         slash = path.find(b"/", 2)
         path = path[slash:] if slash >= 0 else b""
-    segment = path.rsplit(b"/", 1)[-1]
-    if not segment:
+    kept = below(path, folder)
+    if not kept:
         raise ValueError("the link's path ends in a slash, so there is no file name to keep")
-    tail = segment + query + fragment
+    tail = kept + query + fragment
     pad = len(old) - len(tail)
     if pad % 2:
         if fragment:
@@ -532,18 +558,20 @@ def replacement_for(old):
     else:
         new = b"./" * (pad // 2) + tail
     depth = 0
-    for c in new:
+    for c in re.sub(rb"\\[()]", b"", new):
         depth += (c == 0x28) - (c == 0x29)
         if depth < 0:
             break
     if len(new) != len(old) or depth != 0:
         raise ValueError("the rewritten link would change length or leave unbalanced parentheses")
-    return new, segment.decode("latin-1")
+    return new, unescaped(kept).decode("latin-1"), os.path.realpath(unquote_to_bytes(unescaped(path)))
 
 
 def fix(src, out, record_path, expected):
     if out.exists() or record_path.exists():
         raise SystemExit("refusing to overwrite the output or record")
+    if out.resolve() == record_path.resolve() or not record_path.parent.is_dir():
+        raise SystemExit("the record needs a name of its own, in a folder that exists")
     data = src.read_bytes()
     found = analyse(data)
     if found["unsupported"]:
@@ -554,18 +582,22 @@ def fix(src, out, record_path, expected):
         raise SystemExit("the PDF sets a document base, so a relative rewrite would resolve against it")
     local = [t for t in found["targets"] if local_kind(t["value"])]
     rewritable = [t for t in local if t["direct"] and t["form"] == "literal" and t["value"].lower().startswith(b"file://")
-                  and data[t["span"][0]:t["span"][1]] == t["value"]]
+                  and b"\\" not in t["value"] and unescaped(data[t["span"][0]:t["span"][1]]) == t["value"]]
     if len(rewritable) != len(local):
-        raise SystemExit("a local target cannot be rewritten: only file:// links in direct literal strings without escapes can be")
+        first = next(t for t in local if t not in rewritable)
+        raise SystemExit(f"{label(first['value'])}: this local target cannot be rewritten: only file:// links in direct literal "
+                         "strings can be, with no escapes but those of parentheses")
     if len(rewritable) != expected:
         raise SystemExit(f"expected {expected} local file links, found {len(rewritable)}")
-    new, spans, names = bytearray(data), [], []
+    new, spans, names, files = bytearray(data), [], [], {}
     for target in rewritable:
         start, end = target["span"]
         try:
-            replacement, name = replacement_for(target["value"])
+            replacement, name, file = replacement_for(data[start:end], src.parent)
+            if files.setdefault(name, file) != file:
+                raise ValueError("links to two different files would become the same link")
         except ValueError as error:
-            raise SystemExit(str(error)) from None
+            raise SystemExit(f"{label(target['value'])}: {error}") from None
         new[start:end] = replacement
         spans.append((start, end))
         names.append(name)
