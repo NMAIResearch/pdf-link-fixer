@@ -31,8 +31,8 @@ If `fix` refuses a link, change or remove that link in the HTML or Markdown and 
 one. Without the mark it goes through.
 
 Exit status: 0 when every PDF passes (or a fix succeeds), 1 when a check fails or a fix is refused, 2 on an unexpected
-error, which prints only the error's class. A pass means that no link shows or opens a local path. It does not mean that
-every link leads to a file: the tool does not look for that.
+error, which prints only the error's class. A pass means that the tool found no link target that is a local path or opens
+another file (see Limits). It does not mean that every link leads to a file: the tool does not look for that.
 
 The report names the PDFs as you gave them. The fix record names them by file name and lists what is kept of each link.
 Review both before sharing them.
@@ -83,8 +83,9 @@ fails.
   or indirect stream lengths are reported `incomplete`.
 - It also reports `incomplete` when `pdfinfo` reports an error that has nothing to do with links, such as an annotation
   without a rectangle.
-- It reads link targets and action types only. It does not inspect JavaScript, metadata, embedded files or page text, and
-  it does not classify a link's query or fragment.
+- It reads link targets and action types only. It does not inspect JavaScript, metadata, embedded files or page text, such
+  as the words of a link, and it does not classify a link's query or fragment. A relative link that leaves the PDF's
+  folder without entering a home folder, such as `../other/NOTES.md`, passes.
 - `fix` rewrites only `file://` links held in direct literal strings with no escapes but `\(` and `\)`. When the padding
   is odd it adds an empty fragment `#` to a link that has none, and refuses a link that already has a fragment; whether
   every PDF viewer follows such a link has not been established.
@@ -115,6 +116,8 @@ for, and is cross-checked by poppler; and a repair that changes no byte outside 
   (`file://HOST/`) is two files.
 - `fix` names the links that led to files outside the PDF's folder, on the terminal and in the record
   (`links_that_led_elsewhere`), as they may lead nowhere now.
+- `fix` refuses a link with a slash written as `%2F`. Before, such a link kept the names of its folders, and the check
+  passed. It also refuses a link that ends in `.` or `..`, which would lead to a folder.
 - `fix` accepts names with escaped brackets, such as `Report (final).pdf`. One such name used to block the whole PDF.
 - When `fix` refuses a link, it names the link.
 - `fix` refuses a record that has the new PDF's name, or whose folder does not exist, before it writes the PDF.
@@ -128,7 +131,7 @@ for, and is cross-checked by poppler; and a repair that changes no byte outside 
 python3 -m unittest discover -s tests
 ```
 
-48 tests on synthetic PDFs, writing only into temporary folders.
+50 tests on synthetic PDFs, writing only into temporary folders.
 
 ## Review status
 

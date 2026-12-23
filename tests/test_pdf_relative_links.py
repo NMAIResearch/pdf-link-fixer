@@ -282,6 +282,24 @@ class Destination(Folder):
         self.assertEqual(names, ["plan.md", "list.md", "docs/N.md"])
         self.assertNotIn(b"client", out.read_bytes())
 
+    def test_a_link_that_ends_in_a_folder_is_refused(self):
+        """Fails on the first version, which made a link to the PDF's own folder or the one above it."""
+        for uri in (b"file://host1/share/..", b"file://host1/share/.", b"file://host1/share/%2e%2E", b"file:///else/docs/..",
+                    b"file:///else/docs/%2E", self.uri(self.dir / "paper", b"/docs/..")):
+            with self.subTest(uri=uri), self.assertRaisesRegex(SystemExit, "ends in a folder"):
+                self.fix("paper", [uri])
+        self.assertEqual(self.fix("paper", [b"file://host1/share/..a", b"file:///else/a.."])[1], ["..a", "a.."])
+
+    def test_a_link_with_an_encoded_slash_is_refused(self):
+        """Fails on the first version, which kept the folders between encoded slashes, and the check passed."""
+        for uri in (b"file:///home%2Fsomeone%2FNOTES.md", b"file://host1/home%2fsomeone%2fNOTES.md", b"file:///%2F%2Fsomeone%2FNOTES.md",
+                    self.uri(self.dir / "paper", b"/docs%2Fsomeone/NOTES.md")):
+            with self.subTest(uri=uri):
+                with self.assertRaisesRegex(SystemExit, "^'NOTES.md': .*encoded slash") as caught:
+                    self.fix("paper", [uri])
+                self.assertNotIn("someone", str(caught.exception))
+                self.assertFalse((self.dir / "paper/out.pdf").exists())
+
     def test_a_pdf_in_the_top_folder(self):
         self.assertEqual(tool.below(b"/docs/N.md", "/"), b"docs/N.md")
 
@@ -321,7 +339,7 @@ class Destination(Folder):
         odd = b"file:///home/someone/xy/NOTES.md#part2"
         cases = [(link(b"(" + (odd if (len(odd) - len(b"NOTES.md#part2")) % 2 else odd.replace(b"xy", b"x")) + b")"), "'NOTES.md': .*existing fragment"),
                  (link(b"(file:///home/someone/(b/c)d.md)"), r"'c\)d.md': .*unbalanced"),
-                 (link(b"(file:///home/someone/docs/)"), "'docs': .*ends in a slash"),
+                 (link(b"(file:///home/someone/docs/)"), "'docs': .*ends in a folder"),
                  (link(b"(file:///home/someone/~draft.md)"), "'~draft.md': a folder or file name that begins with ~ .*home folder"),
                  (link(b"<" + b"file:///home/someone/A.md".hex().encode("ascii") + b">"), "'A.md': .*cannot be rewritten"),
                  (link(b"(C:\\\\Users\\\\someone\\\\A.md)"), "'A.md': .*cannot be rewritten"),

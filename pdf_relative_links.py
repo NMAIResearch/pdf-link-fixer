@@ -522,7 +522,7 @@ def unescaped(raw):
 def label(value):
     """The last part of a link's path, for a message that shows no folder above it."""
     path = re.split(rb"[?#]", value, maxsplit=1)[0].rstrip(b"\\/")
-    return ascii(re.split(rb"[\\/]", path)[-1].decode("latin-1"))
+    return ascii(re.split(rb"[\\/]|%2[Ff]", path)[-1].decode("latin-1"))
 
 
 def below(path, folder):
@@ -556,8 +556,10 @@ def replacement_for(old, folder):
     if host == b"localhost":
         host = b""
     kept = path.rsplit(b"/", 1)[-1] if host else below(path, folder)
-    if not kept:
-        raise ValueError("the link's path ends in a slash, so there is no file name to keep")
+    if unquote_to_bytes(unescaped(kept)) in (b"", b".", b".."):
+        raise ValueError("the link's path ends in a folder, so there is no file name to keep")
+    if any(b"/" in unquote_to_bytes(part) for part in kept.split(b"/")):
+        raise ValueError("the link's path holds an encoded slash (%2F), which could keep a folder's name in the PDF")
     tail = kept + query + fragment
     pad = len(old) - len(tail)
     if pad % 2:
