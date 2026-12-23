@@ -11,26 +11,28 @@ python3 pdf_relative_links.py check paper.pdf
 
 To see the links and their pages, run `pdfinfo -url paper.pdf`. That list shows your folder names, so do not share it.
 
-If the check fails with local targets, rewrite them, giving the count the report shows as `local_targets`:
+If the check fails with local targets, rewrite them, giving the count the report shows as `local_targets`. Run `fix` while
+the PDF lies beside its files, and keep the new PDF in the same folder. So go to the PDF's folder, not the script's, and
+call the script by its path:
 
 ```text
-python3 pdf_relative_links.py fix paper.pdf paper.fixed.pdf fix-record.json 2
-python3 pdf_relative_links.py check paper.fixed.pdf
+cd /folder/of/the/pdf
+python3 /path/to/pdf_relative_links.py fix paper.pdf paper.fixed.pdf fix-record.json 2
+python3 /path/to/pdf_relative_links.py check paper.fixed.pdf
 ```
 
-Run `fix` while the PDF lies beside its files, and keep the new PDF in the same folder. A link to a file below that folder
-keeps its path from there (`docs/NOTES.md`), so the names of those subfolders stay in the PDF.
-
-A link to any other file keeps only the file name: put that file beside the PDF, or change the link before printing. If
-another file of that name already lies there, the link opens that one. `fix` does not tell you which links these are: look
-for them in the list of `pdfinfo -url` before you run it.
+A link to a file below that folder keeps its path from there (`docs/NOTES.md`), so the names of those subfolders stay in
+the PDF. A link to any other file, or to one on another computer, keeps only the file name, and `fix` names these links:
+put each file beside the PDF, or change the link before printing. If another file of that name already lies there, the
+link opens that one.
 
 If `fix` refuses a link, change or remove that link in the HTML or Markdown and print again. A link with a section mark
 (`NOTES.md#part2`) is refused for about half of all folder paths, because the new link must be exactly as long as the old
 one. Without the mark it goes through.
 
 Exit status: 0 when every PDF passes (or a fix succeeds), 1 when a check fails or a fix is refused, 2 on an unexpected
-error, which prints only the error's class.
+error, which prints only the error's class. A pass means that no link shows or opens a local path. It does not mean that
+every link leads to a file: the tool does not look for that.
 
 The report names the PDFs as you gave them. The fix record names them by file name and lists what is kept of each link.
 Review both before sharing them.
@@ -109,7 +111,10 @@ for, and is cross-checked by poppler; and a repair that changes no byte outside 
 
 - **`fix` keeps subfolders.** A link to a file below the PDF's folder keeps its path from there. Before, `docs/NOTES.md`
   became `NOTES.md`, which led nowhere, and the check passed.
-- `fix` refuses links to two different files that would become the same link.
+- `fix` refuses links to two different files that would become the same link; the same path on two computers
+  (`file://HOST/`) is two files.
+- `fix` names the links that led to files outside the PDF's folder, on the terminal and in the record
+  (`links_that_led_elsewhere`), as they may lead nowhere now.
 - `fix` accepts names with escaped brackets, such as `Report (final).pdf`. One such name used to block the whole PDF.
 - When `fix` refuses a link, it names the link.
 - `fix` refuses a record that has the new PDF's name, or whose folder does not exist, before it writes the PDF.
@@ -123,18 +128,19 @@ for, and is cross-checked by poppler; and a repair that changes no byte outside 
 python3 -m unittest discover -s tests
 ```
 
-45 tests on synthetic PDFs, writing only into temporary folders.
+48 tests on synthetic PDFs, writing only into temporary folders.
 
 ## Review status
 
-The first version: an OpenAI GPT-6 model's independent review in October 2026 found one defect; a GPT-6.1 model's re-check
-found it fixed. The changes of 23 December 2026 have had no independent review. They were tried on synthetic PDFs, not on
-a new print from Chromium.
+The first version: an OpenAI GPT-6 model's independent review in October 2026 found one defect; a GPT-6.1 model's
+re-check found it fixed. Before release, Gemini 4 Neon, a model of Google, read the changes in this version without
+running them, and then the mends that followed from its reading. The changes were tried on synthetic PDFs, not on a new
+print from Chromium.
 
 ## AI assistance
 
 Written with AI assistance (Anthropic Claude Opus 5.5 in Claude Code; the changes of 23 December 2026 with Claude Opus
-5.6) under the author's direction.
+5.6).
 
 ## Licence
 

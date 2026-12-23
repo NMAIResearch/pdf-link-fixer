@@ -29,7 +29,9 @@ and, when it fails, fix; a publication gate can run check on every shipped PDF. 
   fix IN.pdf OUT.pdf RECORD.json EXPECTED_COUNT
       Rewrites each file:// target held in a direct literal string with no escapes but \\( and \\) as a relative reference of
       the same byte length: "./" repeated, then the part of the link's path below the folder of IN.pdf, or only its last
-      segment when it lies elsewhere, as written (still percent-encoded), then its query and fragment unchanged. When the
+      segment when it lies elsewhere or on another computer (file://HOST/), as written (still percent-encoded), then its
+      query and fragment unchanged. The links of the second kind, which now look for a file of that name beside the PDF, are
+      named on stderr and in the record (links_that_led_elsewhere). When the
       padding is odd, an empty fragment "#" is added if the link has none; a link that already has a fragment and odd padding
       is refused. No object moves, so the cross-reference table stays valid. Refuses to overwrite OUT.pdf or RECORD.json;
       refuses an incomplete PDF, a file-opening action, a PDF that sets a document base, any local target it cannot rewrite
@@ -538,7 +540,8 @@ def below(path, folder):
 
 def replacement_for(old, folder):
     """For the raw content of a file link: a same-length relative reference to the part of its path that is kept, with its
-    query and fragment unchanged; that part, for the record; and the file the link leads to."""
+    query and fragment unchanged; that part, for the record; and the file the link leads to, as the computer it names (empty
+    for this one) and its path there. A file on another computer keeps only its name."""
     rest = old[old.index(b":") + 1:]
     hash_at = rest.find(b"#")
     fragment = rest[hash_at:] if hash_at >= 0 else b""
@@ -546,10 +549,13 @@ def replacement_for(old, folder):
     query_at = rest.find(b"?")
     query = rest[query_at:] if query_at >= 0 else b""
     path = rest[:query_at] if query_at >= 0 else rest
+    host = b""
     if path.startswith(b"//"):
-        slash = path.find(b"/", 2)
-        path = path[slash:] if slash >= 0 else b""
-    kept = below(path, folder)
+        host, slash, after = path[2:].partition(b"/")
+        host, path = host.lower(), slash + after
+    if host == b"localhost":
+        host = b""
+    kept = path.rsplit(b"/", 1)[-1] if host else below(path, folder)
     if not kept:
         raise ValueError("the link's path ends in a slash, so there is no file name to keep")
     tail = kept + query + fragment
@@ -568,8 +574,9 @@ def replacement_for(old, folder):
     if len(new) != len(old) or depth != 0:
         raise ValueError("the rewritten link would change length or leave unbalanced parentheses")
     if local_kind(unescaped(new)):
-        raise ValueError("a name that begins with ~ would still read as a path into a home folder")
-    return new, unescaped(kept).decode("latin-1"), os.path.realpath(unquote_to_bytes(unescaped(path)))
+        raise ValueError("a folder or file name that begins with ~ would still read as a path into a home folder")
+    path = unquote_to_bytes(unescaped(path))
+    return new, unescaped(kept).decode("latin-1"), (host, path if host else os.path.realpath(path))
 
 
 def fix(src, out, record_path, expected):
@@ -594,7 +601,7 @@ def fix(src, out, record_path, expected):
                          "strings can be, with no escapes but those of parentheses")
     if len(rewritable) != expected:
         raise SystemExit(f"expected {expected} local file links, found {len(rewritable)}")
-    new, spans, names, files = bytearray(data), [], [], {}
+    new, spans, names, files, elsewhere = bytearray(data), [], [], {}, []
     for target in rewritable:
         start, end = target["span"]
         try:
@@ -606,6 +613,8 @@ def fix(src, out, record_path, expected):
         new[start:end] = replacement
         spans.append((start, end))
         names.append(name)
+        if file != (b"", os.path.realpath(os.path.join(os.fsencode(src.parent), unquote_to_bytes(name.encode("latin-1"))))):
+            elsewhere.append(name)
     changed = [i for i in range(len(data)) if data[i] != new[i]]
     if any(not any(s <= i < e for s, e in spans) for i in changed):
         raise SystemExit("a byte outside the rewritten links changed")
@@ -617,10 +626,14 @@ def fix(src, out, record_path, expected):
     record = {"purpose": "Local file links in a rendered PDF rewritten as same-length relative links.", "input": src.name,
               "input_sha256": hashlib.sha256(data).hexdigest(), "output": out.name,
               "output_sha256": hashlib.sha256(bytes(new)).hexdigest(), "bytes": len(data),
-              "links_rewritten": names, "byte_spans": spans, "bytes_changed": len(changed)}
+              "links_rewritten": names, "links_that_led_elsewhere": elsewhere, "byte_spans": spans, "bytes_changed": len(changed)}
     with record_path.open("x", encoding="utf-8") as handle:
         handle.write(json.dumps(record, indent=1) + "\n")
-    print(json.dumps({k: record[k] for k in ("input_sha256", "output_sha256", "links_rewritten", "bytes_changed")}))
+    print(json.dumps({k: record[k] for k in ("input_sha256", "output_sha256", "links_rewritten", "links_that_led_elsewhere",
+                                             "bytes_changed")}))
+    if elsewhere:
+        print("These links led to files outside the PDF's folder and now look for a file of that name beside the PDF: "
+              + ", ".join(ascii(name) for name in dict.fromkeys(elsewhere)), file=sys.stderr)
     return 0
 
 

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 from urllib.parse import quote, unquote_to_bytes
 
@@ -91,7 +91,7 @@ class Rewrite(Folder):
     def run_fix(self, uris, expected):
         src = self.write("in.pdf", minimal_pdf(uris))
         out, record = self.dir / "out.pdf", self.dir / "record.json"
-        with redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             tool.fix(src, out, record, expected)
         return src, out, json.loads(record.read_text(encoding="utf-8"))
 
@@ -201,7 +201,7 @@ class Destination(Folder):
         out, record = src.with_name("out.pdf"), src.with_name("record.json")
         for old in (out, record):
             old.unlink(missing_ok=True)
-        with redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as self.said:
             tool.fix(src, out, record, len(uris) if expected is None else expected)
         self.assertEqual(run_check(src.parent, "out.pdf")[0], 0)
         return out, json.loads(record.read_text(encoding="utf-8"))["links_rewritten"]
@@ -241,6 +241,40 @@ class Destination(Folder):
         self.make("paper/docs/NOTES.md")
         _, names = self.fix("paper", [self.uri(self.dir / "elsewhere/docs/OTHER.md"), b"file:///no/such/folder/GONE.md"])
         self.assertEqual(names, ["OTHER.md", "GONE.md"])
+
+    def test_a_link_to_another_computer_keeps_only_the_file_name(self):
+        """Its path there can be the same as that of a file below the PDF's folder here."""
+        file = self.make("paper/docs/NOTES.md")
+        there = self.uri(file).replace(b"file://", b"file://Server7")
+        for uri, kept in ((there, "NOTES.md"), (self.uri(file).replace(b"file://", b"file://LocalHost"), "docs/NOTES.md")):
+            with self.subTest(uri=uri):
+                out, names = self.fix("paper", [uri])
+                self.assertEqual(names, [kept])
+                self.assertNotIn(b"server7", out.read_bytes().lower())
+
+    def test_one_path_on_two_computers_is_two_files(self):
+        """Fails on the first version, which made one link of both and ended with 0."""
+        for first, second in ((b"file://host1", b"file://host2"), (b"file://host1", b"file://")):
+            with self.subTest(second=second), self.assertRaisesRegex(SystemExit, "^'index.md': .*two different files"):
+                self.fix("paper", [first + b"/share/index.md", second + b"/share/index.md"])
+        self.assertEqual(self.fix("paper", [b"file://host1/share/index.md", b"file://HOST1/share/index.md"])[1], ["index.md"] * 2)
+
+    def test_links_that_led_elsewhere_are_named(self):
+        """Fails on the first version, which ended with 0 and said nothing of a link that may now lead nowhere."""
+        self.make("paper/docs/NOTES.md")
+        self.make("paper/A.md")
+        uris = [self.uri(self.dir / "paper/docs/NOTES.md"), self.uri(self.dir / "paper/A.md"), self.uri(self.dir / "else/B.md"),
+                self.uri(self.dir / "else/B.md", b"?p=2"), b"file://host1/paper/C%20d.md"]
+        out, _names = self.fix("paper", uris)
+        said = self.said
+        record = json.loads(out.with_name("record.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["links_that_led_elsewhere"], ["B.md", "B.md", "C%20d.md"])
+        self.assertEqual(said.getvalue().count("\n"), 1)
+        self.assertTrue(said.getvalue().endswith("beside the PDF: 'B.md', 'C%20d.md'\n"), said.getvalue())
+        self.assertNotIn("else", said.getvalue().replace("elsewhere", ""))
+        out, _names = self.fix("paper", uris[:2])
+        self.assertEqual(self.said.getvalue(), "")
+        self.assertEqual(json.loads(out.with_name("record.json").read_text(encoding="utf-8"))["links_that_led_elsewhere"], [])
 
     def test_a_link_that_leaves_the_folder_with_dots_shows_no_folder_outside(self):
         file, base = self.make("paper/docs/N.md"), self.uri(self.dir / "paper")
@@ -288,7 +322,7 @@ class Destination(Folder):
         cases = [(link(b"(" + (odd if (len(odd) - len(b"NOTES.md#part2")) % 2 else odd.replace(b"xy", b"x")) + b")"), "'NOTES.md': .*existing fragment"),
                  (link(b"(file:///home/someone/(b/c)d.md)"), r"'c\)d.md': .*unbalanced"),
                  (link(b"(file:///home/someone/docs/)"), "'docs': .*ends in a slash"),
-                 (link(b"(file:///home/someone/~draft.md)"), "'~draft.md': .*home folder"),
+                 (link(b"(file:///home/someone/~draft.md)"), "'~draft.md': a folder or file name that begins with ~ .*home folder"),
                  (link(b"<" + b"file:///home/someone/A.md".hex().encode("ascii") + b">"), "'A.md': .*cannot be rewritten"),
                  (link(b"(C:\\\\Users\\\\someone\\\\A.md)"), "'A.md': .*cannot be rewritten"),
                  (link(b"(/home/someone/A.md?x=/home/someone)"), "'A.md': .*cannot be rewritten")]
