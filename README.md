@@ -137,8 +137,8 @@ python3 -m unittest discover -s tests
 
 The first version: an OpenAI GPT-6 model's independent review in October 2026 found one defect; a GPT-6.1 model's
 re-check found it fixed. Before release, Gemini 4 Neon, a model of Google, read the changes in this version without
-running them, and then the mends that followed from its reading. The changes were tried on synthetic PDFs, not on a new
-print from Chromium.
+running them, and then the mends that followed from its reading. Its last points were mended after that and not read
+again. The changes were tried on synthetic PDFs, not on a new print from Chromium.
 
 ## AI assistance
 
