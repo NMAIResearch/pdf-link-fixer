@@ -524,9 +524,12 @@ def label(value):
 
 
 def below(path, folder):
-    """The part of a file link's path that lies below the folder, or only its last segment when it lies elsewhere."""
+    """The part of a file link's path that lies below the folder, or only its last segment when it lies elsewhere. A .. segment
+    ends the search: what stands before it may name a folder outside."""
     parts = path.split(b"/")
     for n in range(1, len(parts)):
+        if unquote_to_bytes(parts[-n]) == b"..":
+            break
         above = unquote_to_bytes(unescaped(b"/".join(parts[:-n]))) or b"/"
         if os.path.isdir(above) and os.path.samefile(above, folder):
             return b"/".join(parts[-n:])
@@ -564,6 +567,8 @@ def replacement_for(old, folder):
             break
     if len(new) != len(old) or depth != 0:
         raise ValueError("the rewritten link would change length or leave unbalanced parentheses")
+    if local_kind(unescaped(new)):
+        raise ValueError("a name that begins with ~ would still read as a path into a home folder")
     return new, unescaped(kept).decode("latin-1"), os.path.realpath(unquote_to_bytes(unescaped(path)))
 
 
@@ -594,7 +599,7 @@ def fix(src, out, record_path, expected):
         start, end = target["span"]
         try:
             replacement, name, file = replacement_for(data[start:end], src.parent)
-            if files.setdefault(name, file) != file:
+            if files.setdefault(unquote_to_bytes(name.encode("latin-1")), file) != file:
                 raise ValueError("links to two different files would become the same link")
         except ValueError as error:
             raise SystemExit(f"{label(target['value'])}: {error}") from None

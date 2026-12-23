@@ -18,11 +18,16 @@ python3 pdf_relative_links.py fix paper.pdf paper.fixed.pdf fix-record.json 2
 python3 pdf_relative_links.py check paper.fixed.pdf
 ```
 
-Run `fix` while the PDF lies beside its files. A link to a file below the PDF's folder keeps its path from there
-(`docs/NOTES.md`), so the names of those subfolders stay in the PDF. A link to any other file keeps only the file name:
-put that file beside the PDF, or change the link before printing.
+Run `fix` while the PDF lies beside its files, and keep the new PDF in the same folder. A link to a file below that folder
+keeps its path from there (`docs/NOTES.md`), so the names of those subfolders stay in the PDF.
 
-If `fix` refuses a link, change or remove that link in the HTML or Markdown and print again.
+A link to any other file keeps only the file name: put that file beside the PDF, or change the link before printing. If
+another file of that name already lies there, the link opens that one. `fix` does not tell you which links these are: look
+for them in the list of `pdfinfo -url` before you run it.
+
+If `fix` refuses a link, change or remove that link in the HTML or Markdown and print again. A link with a section mark
+(`NOTES.md#part2`) is refused for about half of all folder paths, because the new link must be exactly as long as the old
+one. Without the mark it goes through.
 
 Exit status: 0 when every PDF passes (or a fix succeeds), 1 when a check fails or a fix is refused, 2 on an unexpected
 error, which prints only the error's class.
@@ -36,7 +41,8 @@ Review both before sharing them.
 - poppler 21.11 or newer, for `pdfinfo -url`; the tests also use `pdftotext`. Debian, Ubuntu and Fedora: the package
   `poppler-utils`. Homebrew: `brew install poppler`.
 
-Tested on Linux with Python 3.10 to 3.15 and poppler 26.08.0.
+Tested on Linux with Python 3.10 to 3.15 and poppler 26.08.0. Not tried on Windows or macOS. On Windows `fix` probably
+keeps only the file name of every link.
 
 ## The problem it addresses
 
@@ -117,7 +123,7 @@ for, and is cross-checked by poppler; and a repair that changes no byte outside 
 python3 -m unittest discover -s tests
 ```
 
-42 tests on synthetic PDFs, writing only into temporary folders.
+45 tests on synthetic PDFs, writing only into temporary folders.
 
 ## Review status
 

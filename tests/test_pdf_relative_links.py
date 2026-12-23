@@ -196,6 +196,7 @@ class Destination(Folder):
         return b"file://" + quote(str(path), safe="/()").encode("ascii").replace(b"(", b"\\(").replace(b")", b"\\)") + tail
 
     def fix(self, folder, uris, expected=None):
+        (self.dir / folder).mkdir(exist_ok=True)
         src = self.write(folder + "/in.pdf", minimal_pdf(uris))
         out, record = src.with_name("out.pdf"), src.with_name("record.json")
         for old in (out, record):
@@ -241,6 +242,15 @@ class Destination(Folder):
         _, names = self.fix("paper", [self.uri(self.dir / "elsewhere/docs/OTHER.md"), b"file:///no/such/folder/GONE.md"])
         self.assertEqual(names, ["OTHER.md", "GONE.md"])
 
+    def test_a_link_that_leaves_the_folder_with_dots_shows_no_folder_outside(self):
+        file, base = self.make("paper/docs/N.md"), self.uri(self.dir / "paper")
+        out, names = self.fix("paper", [base + b"/../../someone/client/plan.md", base + b"/%2e%2e/client/list.md", base + b"/docs/../docs/N.md"])
+        self.assertEqual(names, ["plan.md", "list.md", "docs/N.md"])
+        self.assertNotIn(b"client", out.read_bytes())
+
+    def test_a_pdf_in_the_top_folder(self):
+        self.assertEqual(tool.below(b"/docs/N.md", "/"), b"docs/N.md")
+
     def test_two_files_that_would_share_one_link_are_refused(self):
         self.make("paper/index.md")
         for first, second in (("ch1/index.md", "ch2/index.md"), ("paper/index.md", "ch1/index.md")):
@@ -250,6 +260,13 @@ class Destination(Folder):
                 self.assertEqual(sorted(p.name for p in (self.dir / "paper").iterdir()), ["in.pdf", "index.md"])
         _, names = self.fix("paper", [self.uri(self.dir / "ch1/index.md"), self.uri(self.dir / "ch1/index.md", b"?page=2")])
         self.assertEqual(names, ["index.md"] * 2)
+
+    def test_a_name_written_in_two_ways_is_one_name(self):
+        for one, other in ((b"Report\\(1\\).pdf", b"Report%281%29.pdf"), ("Å.md".encode(), b"%C3%85.md")):
+            with self.subTest(one=one):
+                with self.assertRaisesRegex(SystemExit, "two different files"):
+                    self.fix("paper", [b"file:///ch1/" + one, b"file:///ch2/" + other])
+                self.assertEqual(len(self.fix("paper", [b"file:///ch1/" + one, b"file:///ch1/" + other])[1]), 2)
 
     def test_escaped_parentheses_in_a_file_name(self):
         files = [self.make("paper/Report (final).pdf"), self.make("paper/NOTES.md"), self.make("paper/old :)/a.md")]
@@ -271,6 +288,7 @@ class Destination(Folder):
         cases = [(link(b"(" + (odd if (len(odd) - len(b"NOTES.md#part2")) % 2 else odd.replace(b"xy", b"x")) + b")"), "'NOTES.md': .*existing fragment"),
                  (link(b"(file:///home/someone/(b/c)d.md)"), r"'c\)d.md': .*unbalanced"),
                  (link(b"(file:///home/someone/docs/)"), "'docs': .*ends in a slash"),
+                 (link(b"(file:///home/someone/~draft.md)"), "'~draft.md': .*home folder"),
                  (link(b"<" + b"file:///home/someone/A.md".hex().encode("ascii") + b">"), "'A.md': .*cannot be rewritten"),
                  (link(b"(C:\\\\Users\\\\someone\\\\A.md)"), "'A.md': .*cannot be rewritten"),
                  (link(b"(/home/someone/A.md?x=/home/someone)"), "'A.md': .*cannot be rewritten")]
