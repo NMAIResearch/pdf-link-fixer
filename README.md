@@ -12,9 +12,8 @@ Two small programs for the links of a rendered PDF. They need Python 3 and poppl
 python3 missing_links.py paper.md paper.pdf
 ```
 
-A program that turns a text into a PDF can drop links without a word. The words still stand on the page, so nobody notices.
-NMAI Research wrote this after its own print program had dropped every link inside a table: one public paper had been
-without all 17 addresses of its tables for two months. The answer looks like this:
+A program that turns a text into a PDF can drop links without a word, for example every link inside a table. The words
+still stand on the page, so nobody notices. When links are missing, the answer looks like this:
 
 ```text
 The text has 3 web links to 3 addresses.
