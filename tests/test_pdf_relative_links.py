@@ -253,14 +253,14 @@ class Destination(Folder):
                 self.assertNotIn(b"server7", out.read_bytes().lower())
 
     def test_one_path_on_two_computers_is_two_files(self):
-        """Fails on the first version, which made one link of both and ended with 0."""
+        """Otherwise one link would be made of both, and the fix would seem to have worked."""
         for first, second in ((b"file://host1", b"file://host2"), (b"file://host1", b"file://")):
             with self.subTest(second=second), self.assertRaisesRegex(SystemExit, "^'index.md': .*two different files"):
                 self.fix("paper", [first + b"/share/index.md", second + b"/share/index.md"])
         self.assertEqual(self.fix("paper", [b"file://host1/share/index.md", b"file://HOST1/share/index.md"])[1], ["index.md"] * 2)
 
     def test_links_that_led_elsewhere_are_named(self):
-        """Fails on the first version, which ended with 0 and said nothing of a link that may now lead nowhere."""
+        """A link that may now lead nowhere must not pass without a word."""
         self.make("paper/docs/NOTES.md")
         self.make("paper/A.md")
         uris = [self.uri(self.dir / "paper/docs/NOTES.md"), self.uri(self.dir / "paper/A.md"), self.uri(self.dir / "else/B.md"),
@@ -283,7 +283,7 @@ class Destination(Folder):
         self.assertNotIn(b"client", out.read_bytes())
 
     def test_a_link_that_ends_in_a_folder_is_refused(self):
-        """Fails on the first version, which made a link to the PDF's own folder or the one above it."""
+        """Otherwise the new link would lead to the PDF's own folder or the one above it."""
         for uri in (b"file://host1/share/..", b"file://host1/share/.", b"file://host1/share/%2e%2E", b"file:///else/docs/..",
                     b"file:///else/docs/%2E", self.uri(self.dir / "paper", b"/docs/..")):
             with self.subTest(uri=uri), self.assertRaisesRegex(SystemExit, "ends in a folder"):
@@ -291,7 +291,7 @@ class Destination(Folder):
         self.assertEqual(self.fix("paper", [b"file://host1/share/..a", b"file:///else/a.."])[1], ["..a", "a.."])
 
     def test_a_link_with_an_encoded_slash_is_refused(self):
-        """Fails on the first version, which kept the folders between encoded slashes, and the check passed."""
+        """Otherwise the folders between encoded slashes would stay in the PDF, and the check would pass."""
         for uri in (b"file:///home%2Fsomeone%2FNOTES.md", b"file://host1/home%2fsomeone%2fNOTES.md", b"file:///%2F%2Fsomeone%2FNOTES.md",
                     self.uri(self.dir / "paper", b"/docs%2Fsomeone/NOTES.md")):
             with self.subTest(uri=uri):
