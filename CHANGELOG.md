@@ -2,6 +2,17 @@
 
 What to do or to know after an update, newest first.
 
+## 1 January 2027
+
+- `check` also fails a PDF with a link that a browser still reads as local, such as a `file://` link with a space before it, and
+  a PDF with an address for another program that carries a path on your disk, such as `vscode://file/home/<you>/NOTES.md`.
+  Before, both passed. Check a PDF again if it may hold such a link.
+- `fix` refuses these links. Before, it left them in the copy without a word.
+- `missing_links.py` sees a link that goes over two lines of a quotation, and the definition of a link whose label goes over two
+  lines. Before, it overlooked them.
+- In an HTML text, `missing_links.py` reads an address without quotation marks to its end. Before, it cut the address at the
+  first `=` and named a link as missing that was there.
+
 ## 25 December 2026
 
 - New: `missing_links.py`. `pdf_relative_links.py` is as before.

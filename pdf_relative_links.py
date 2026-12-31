@@ -19,8 +19,13 @@ and, when it fails, fix; a publication gate can run check on every shipped PDF. 
       target with no document base, an absolute path, a path starting with ~, or a path that climbs with .. into a home or
       Users folder, read after backslashes become slashes and empty and . segments are dropped; a relative target under a
       document base is local exactly when the base is) or an action can open another file or resource
-      (Launch, GoToR, GoToE, ImportData, SubmitForm, Thread, Sound, Movie, Rendition). Queries and fragments are not
-      classified. A PDF is incomplete, which also fails, when it holds anything the validator does not accept, when the
+      (Launch, GoToR, GoToE, ImportData, SubmitForm, Thread, Sound, Movie, Rendition). Spaces and control characters around a
+      target, and tabs and line breaks in it, are dropped first, as browsers do. A web or mail address (http, https, mailto) is
+      never local. An address in any other scheme is judged by what it carries, whatever the scheme is called: it is local when
+      its path, or what follows a ?, &, #, =, ; or | in it, is a local target, once its %-escapes are read. Its path counts in
+      full when its host is empty, "file" or "localhost"; behind another name without a dot only a home or Users folder, a ~
+      folder or a drive in it counts; behind a name with a dot it lies on that computer and does not count. The queries and
+      fragments of other targets are not classified. A PDF is incomplete, which also fails, when it holds anything the validator does not accept, when the
       second reader cannot run or writes anything to stderr (poppler reports syntax errors there, such as a page it cannot
       read, while still exiting 0), or when the second reader finds more local targets than the first. Prints one JSON
       report that names each PDF as given on the command line and reports reasons and kinds only in the fixed words of
@@ -67,7 +72,11 @@ MAX_DEPTH = 100
 MAX_CHAIN = 8
 SCHEME = re.compile(rb"[A-Za-z][A-Za-z0-9+.-]*:")
 DRIVE = re.compile(rb"[A-Za-z]:[\\/]")
-WEB_SCHEMES = (b"http:", b"https:")
+SCHEMES = re.compile(rb"(?:[A-Za-z][A-Za-z0-9+.-]*:)*")
+AROUND = bytes(range(0x21))                                               # what a browser drops around an address
+WEB_SCHEMES = (b"http", b"https", b"mailto")
+THIS_COMPUTER = (b"", b"file", b"localhost")                              # hosts whose path lies here: vscode://file/home/...
+HOMES = (b"home", b"Users")
 FILE_ACTIONS = ("GoToE", "GoToR", "ImportData", "Launch", "Movie", "Rendition", "Sound", "SubmitForm", "Thread")
 STREAM_TYPES = ("ObjStm", "XRef")
 READER_TYPES = ("Annotation", "Widget")
@@ -411,20 +420,58 @@ def walk(item, objects, found, catalogue=False, depth=0):
 
 def local_kind(value, base=None):
     """The kind of local target a link value is, or None. A relative value resolves against the document's base, so it is
-    local exactly when the base is; with no base, its path alone is classified, after backslashes become slashes and empty
-    and . segments are dropped (.. segments are kept)."""
-    low = value.lower()
-    if low.startswith(b"file:"):
+    local exactly when the base is; with no base, its path alone is classified."""
+    value = re.sub(rb"[\t\n\r]", b"", value).strip(AROUND)
+    if value[:5].lower() == b"file:":
         return "file link"
     if DRIVE.match(value):
         return "drive path"
     if value.startswith(b"\\\\"):
         return "UNC path"
-    if SCHEME.match(value):
-        return None
+    scheme = SCHEME.match(value)
+    if scheme:
+        return None if scheme[0][:-1].lower() in WEB_SCHEMES else carried_kind(value[scheme.end():])
     if base is not None:
         return local_kind(base)
-    path = re.split(rb"[?#]", value, maxsplit=1)[0].replace(b"\\", b"/")
+    return path_kind(re.split(rb"[?#]", value, maxsplit=1)[0])
+
+
+def carried_kind(rest):
+    """The kind of local target that an address in a scheme other than the web's carries behind its scheme, or None."""
+    for _ in range(3):                                                    # an address in an address is escaped once more
+        rest = unquote_to_bytes(rest)
+    for part in re.split(rb"[?&#=;|]", re.sub(rb"[\t\n\r]", b"", rest)):
+        part = part.strip(AROUND)
+        schemes = SCHEMES.match(part)[0].lower().split(b":")[:-1]
+        path = part[sum(len(s) + 1 for s in schemes):].replace(b"\\", b"/")
+        if b"file" in schemes:
+            return "file link"
+        if schemes and len(schemes[-1]) == 1 and path.startswith(b"/"):
+            return "drive path"
+        if part.startswith(b"\\\\"):
+            return "UNC path"
+        if any(s in WEB_SCHEMES for s in schemes):
+            continue
+        host = b""
+        if path.startswith(b"//"):
+            host, _, path = path[2:].partition(b"/")
+            host, path = host.lower(), b"/" + path
+        if DRIVE.match(path.lstrip(b"/")) and b"." not in host:
+            return "drive path"
+        if host in THIS_COMPUTER:
+            kind = path_kind(path) if path.strip(b"/") else None
+        else:
+            names = [n for n in path.split(b"/") if n]
+            kind = "home path" if b"." not in host and (b"~" in names or any(n in HOMES for n in names[:-1])) else None
+        if kind:
+            return kind
+    return None
+
+
+def path_kind(path):
+    """The kind of local path this is, or None, after backslashes become slashes and empty and . segments are dropped (..
+    segments are kept)."""
+    path = path.replace(b"\\", b"/")
     if path.startswith(b"/"):
         return "absolute path"
     segments = [segment for segment in path.split(b"/") if segment not in (b"", b".")]
@@ -435,7 +482,7 @@ def local_kind(value, base=None):
             rest = segments[i + 1:]
             if rest[:2] == [b"var", b"home"]:
                 rest = rest[1:]
-            if len(rest) >= 2 and rest[0] in (b"home", b"Users"):
+            if len(rest) >= 2 and rest[0] in HOMES:
                 return "home path"
     return None
 

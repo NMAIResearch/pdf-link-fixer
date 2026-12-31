@@ -238,6 +238,31 @@ class MissingLinks(unittest.TestCase):
             with self.subTest(b):
                 self.assertNotEqual(tool.plain(a), tool.plain(b))
 
+    def test_a_definition_whose_label_goes_over_two_lines(self):
+        for text in ("[Baz][Foo bar]\n\n[Foo\nbar]: https://example.org/a\n", "> [Foo bar]\n>\n> [Foo\n> bar]: https://example.org/a\n",
+                     "- [Foo bar][]\n\n  [Foo\n  bar]:\n  <https://example.org/a>\n"):
+            with self.subTest(text):
+                self.assertEqual(self.addresses(text), ["https://example.org/a"])
+        for text in ("[Foo bar]\n\n[Foo\n\nbar]: https://example.org/a\n", "[Foo bar]\n\n> [Foo\n>\n> bar]: https://example.org/a\n", "[Foo bar]\n\n[Foo\n> bar]: https://example.org/a\n"):
+            with self.subTest(text):
+                self.assertEqual(self.addresses(text), [])
+
+    def test_a_link_that_goes_over_two_lines_of_a_quotation(self):
+        for text in ("> [words](\n> https://example.org/a)", ">> [words](\n> > <https://example.org/a> 'T')", "- > [words](\n  > https://example.org/a)",
+                     "> [words](\nhttps://example.org/a)", "> [words]\n>\n> [words]:\n> https://example.org/a", "> <a\n> href='https://example.org/a'>words</a>"):
+            with self.subTest(text):
+                self.assertEqual(self.addresses(text), ["https://example.org/a"])
+        for text in ("[words](\n> https://example.org/a)", "> [words](\n> > https://example.org/a)", "[words]\n\n[words]:\n> https://example.org/a"):
+            with self.subTest(text):
+                self.assertEqual(self.addresses(text), [])
+        self.assertEqual(self.addresses("[words]:\n> <https://example.org/a>"), ["https://example.org/a"])
+
+    def test_an_html_address_without_quotation_marks_is_whole(self):
+        text = "<p><a href=https://example.org/?id=5&amp;b='c'>a</a>\n<a class=x href=https://example.org/b/>b</a> <a href = https://example.org/c?d=e=f title=t>c</a></p>"
+        self.assertEqual(tool.in_html(text)[0], [(1, "https://example.org/?id=5&b='c'"), (2, "https://example.org/b/"), (2, "https://example.org/c?d=e=f")])
+        status, said, _ = self.run_tool("<a href=https://example.org/?id=5>a</a>", "https://example.org/?id=5", name="page.html")
+        self.assertEqual((status, said), (0, "The text has 1 web links to 1 addresses.\nNothing is missing in the PDF.\n"))
+
     def test_an_html_text(self):
         text = "<p>\n<a href=' https://example.org/a'>a</a> <a name='x'>b</a>\n<a href='https://example.org/b?c=1&amp;d=2'>c</a></p>"
         status, said, _ = self.run_tool(text, "https://example.org/b?c=1&d=2", name="page.html")

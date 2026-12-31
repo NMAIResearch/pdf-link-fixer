@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
@@ -172,6 +173,17 @@ class Rewrite(Folder):
                 src = self.write("in.pdf", data)
                 with self.assertRaisesRegex(SystemExit, message):
                     tool.fix(src, self.dir / "out.pdf", self.dir / "record.json", count)
+                self.assertFalse((self.dir / "out.pdf").exists())
+
+    def test_a_local_link_that_is_no_plain_file_link_is_refused(self):
+        """A copy that still held it would look repaired."""
+        for uri in (b" file:///home/someone/A.md", b"vscode://file/home/someone/A.md", b"obsidian://open?path=/home/someone/A.md"):
+            with self.subTest(uri=uri):
+                src = self.write("in.pdf", minimal_pdf([b"file:///home/someone/GOOD.md", uri]))
+                for count in (1, 2):
+                    with self.assertRaisesRegex(SystemExit, "cannot be rewritten") as caught:
+                        tool.fix(src, self.dir / "out.pdf", self.dir / "record.json", count)
+                    self.assertNotIn("someone", str(caught.exception))
                 self.assertFalse((self.dir / "out.pdf").exists())
 
     def test_refuses_to_overwrite(self):
@@ -562,6 +574,67 @@ class Check(Folder):
         done = subprocess.run([sys.executable, "-B", str(TOOL), "fix", str(src), str(self.dir / "missing" / "out.pdf"),
                                str(self.dir / "record.json"), "1"], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stderr.strip()), (2, "pdf_relative_links.py: unexpected error (FileNotFoundError)"))
+
+    def test_the_two_forms_that_used_to_pass_fail(self):
+        for uri, kind in ((b" file:///home/someone/A.md", "file link"), (b"vscode://file/home/someone/A.md", "absolute path")):
+            with self.subTest(uri=uri):
+                code, result = self.check_one(make_pdf([link(b"(" + uri + b")")]))
+                self.assertEqual((code, result["status"], result["local_kinds"]), (1, "fail", [kind]))
+
+    def test_a_target_is_read_as_a_browser_reads_it(self):
+        """Spaces and control characters around an address, and tabs and line breaks in it, do not count for a browser."""
+        for uri, kind in ((b" file:///home/someone/A.md", "file link"), (b"file:///home/someone/A.md ", "file link"),
+                          (b"\\t\\001 FILE:///tmp/A.md", "file link"), (b"fi\\tle:///tmp/A.md", "file link"), (b" /home/someone/A.md", "absolute path"),
+                          (b"\\037~/A.md", "home path"), (b" C:/Users/someone/A.md", "drive path"), (b" vscode://file/home/someone/A.md", "absolute path")):
+            with self.subTest(uri=uri):
+                found = tool.analyse(make_pdf([link(b"(" + uri + b")")]))
+                self.assertEqual((found["local"], found["unsupported"]), ([kind], set()))
+        for uri in (b" https://example.org/home/someone/A.md ", b"\\t./A.md", b" "):
+            with self.subTest(uri=uri):
+                found = tool.analyse(make_pdf([link(b"(" + uri + b")")]))
+                self.assertEqual((found["local"], found["unsupported"]), ([], set()))
+        code, result = self.check_one(make_pdf([link(b"(A.md)")], catalogue_extra=b" /URI << /Base ( file:///tmp/) >>"))
+        self.assertEqual((code, result["status"], result["local_targets"]), (1, "fail", 2))
+
+    def test_an_address_for_another_program_is_judged_by_what_it_carries(self):
+        """Not by the name of its scheme: x-new-editor does not exist."""
+        for uri, kind in ((b"vscode://file/home/someone/A.md", "absolute path"), (b"cursor://file/srv/work/A.md:5:10", "absolute path"),
+                          (b"vscode://file/c:/work/A.md", "drive path"), (b"obsidian://open?path=%2Fhome%2Fsomeone%2Fvault%2Fnote", "absolute path"),
+                          (b"idea://open?file=/srv/work/A.java&line=3", "absolute path"), (b"txmt://open?url=file:///home/someone/A.md", "file link"),
+                          (b"txmt://open?url=file%3A%2F%2F%2Fhome%2Fsomeone", "file link"), (b"view-source:file:///tmp/A.html", "file link"),
+                          (b"ms-word:ofe|u|C:/work/A.docx", "drive path"), (b"skim:///srv/A.pdf#page=2", "absolute path"),
+                          (b"x-new-editor:/srv/work/A.md", "absolute path"), (b"x-new-editor:~/A.md", "home path"),
+                          (b"x-new-editor://open/home/someone/A.md", "home path"), (b"x-new-editor://open/D:/work/A.md", "drive path"),
+                          (b"x-new-editor://open/~/A.md", "home path"), (b"x-new-editor:open?/srv/A.md", "absolute path"),
+                          (b"X-NEW-EDITOR://LocalHost/srv/A.md", "absolute path"), (b"x-new-editor://a.name/open?file=/srv/A.md", "absolute path"),
+                          (b"x-new-editor:open?at=\\\\\\\\server\\\\share", "UNC path"),
+                          (b"x-new-editor://go?next=obsidian%3A%2F%2Fopen%3Fpath%3D%252Fhome%252Fsomeone", "absolute path")):
+            with self.subTest(uri=uri):
+                found = tool.analyse(make_pdf([link(b"(" + uri + b")")]))
+                self.assertEqual((found["local"], found["unsupported"]), ([kind], set()))
+
+    def test_addresses_that_carry_no_path_of_this_computer_pass(self):
+        uris = [b"https://example.org/home/someone/A.md", b"https://example.org/?file=/home/someone/A.md", b"HTTP://example.org/Users/someone#/home/someone",
+                b"mailto:someone@example.org", b"mailto:~someone/list@example.org?subject=/home/someone", b"tel:+3612345678", b"doi:10.1000/home/someone",
+                b"urn:isbn:9780306406157", b"ftp://ftp.example.org/home/someone/A.md", b"sftp://me@files.example.org:22/home/someone/A.md",
+                b"zotero://select/library/items/ABCD1234", b"steam://run/123", b"slack://channel?team=T1&id=C2", b"obsidian://open?vault=notes&file=docs/A",
+                b"vscode://settings/editor.wordWrap", b"vscode://vscode.git/clone?url=https%3A%2F%2Fexample.org%2Fhome%2Fsomeone", b"spotify:track:1",
+                b"about:blank", b"data:image/jpeg;base64,/9j/4AAQSkZJRg==", b"view-source:http://localhost/home/someone", b"x-new-editor://file/",
+                b"x-new-editor:", b"x-new-app://start/home", b"x-new-app://start/home/", b"x-new-app://start/?next=/"]
+        for uri in uris:
+            with self.subTest(uri=uri):
+                self.assertIsNone(tool.local_kind(uri))
+        self.write("ok.pdf", minimal_pdf(uris))
+        code, report, _ = run_check(self.dir, "ok.pdf")
+        self.assertEqual((code, report["status"], report["results"][0]["uri_targets"], report["results"][0]["local_targets"]), (0, "pass", len(uris), 0))
+
+    def test_strange_targets_do_not_take_long(self):
+        for value in (b"a:" * 200000, b"a:" + b"%25" * 200000, b"a:" + b"?/" * 200000, b"a://b" + b"/home" * 100000, b" " * 400000 + b"x",
+                      b"a:" + b"//" * 200000, b"a:" + b"=a:" * 100000):
+            with self.subTest(value=value[:12]):
+                start = time.monotonic()
+                tool.local_kind(value)
+                self.assertLess(time.monotonic() - start, 2)
 
     def test_web_and_relative_targets_pass(self):
         uris = [b"https://orcid.org/0000-0000-0000-0000", b"https://example.org/home/page", b"mailto:someone@example.com", b"./FORECASTS.md",

@@ -31,10 +31,10 @@ FENCE = re.compile(r"(?:(`{3,})[^`\n]*|(~{3,})[^\n]*)$", re.M)
 UNDER_A_TABLE_HEAD = re.compile(r"(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$", re.M)
 PIPE = re.compile(r"\\.|\|")
 TITLE = r"(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\))"
-DEFINITION = re.compile(r"^(?:[ \t]*(?:>|[-+*](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*\[(?!\^)((?:[^\[\]\\\n]|\\.)+)\]:"
+DEFINITION = re.compile(r"^(?:[ \t]*(?:>|[-+*](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*\[(?!\^)((?:[^\[\]\\\n]|\\.|\n(?![ \t]*[\n>]))+)\]:"
                         r"[ \t]*(?:\n[ \t]*)?(<[^<>\n]*>|[^\s<]\S*)(?:[ \t]*(?:\n[ \t]*)?(?<=\s)" + TITLE + r")?[ \t]*$", re.M)
 TAG = re.compile(r"(?i)<(?:a|area)((?:\s+[a-z_:@][\w.:@-]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+))?)*)\s*/?>")
-ATTRIBUTE = re.compile(r"([^\s\"'>/=]+)(?:\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+))?")
+ATTRIBUTE = re.compile(r"([^\s\"'>/=]+)(?:\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s\"'>][^\s>]*))?")      # as a browser reads it
 AUTOLINK = re.compile(r"(?i)<((?:https?://|mailto:)[^\s<>]*)>|<([\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+)>")
 SECOND = re.compile(r"\[((?:[^\[\]\\]|\\.)*)\]")
 AFTER = re.compile(r"\s+" + TITLE + r"\s*\)|\s*\)")
@@ -112,8 +112,8 @@ def end_of_fence(text, i, mark, quotes, inner):
 
 
 def without_code(text):
-    """(text with fenced code, comments and settings at the top blanked, the same with code spans masked, places of the web
-    addresses left out by that). A code sign or a comment ends in its own paragraph, heading or table cell. What nothing
+    """(text with fenced code, comments and settings at the top blanked, and the signs of a quotation inside a paragraph; the
+    text with that code and code spans masked; places of the web addresses left out by that). A code sign or a comment ends in its own paragraph, heading or table cell. What nothing
     closes is read as text: better one link too many than one too few."""
     shown, mask, left_out, n, last_comment = list(text), list(text), [], len(text), text.rfind("-->")
 
@@ -188,6 +188,8 @@ def without_code(text):
             table = table and quotes == depth
             items = [c for c in open_items if c <= (sign if new else column)] + new if new or place < end else open_items
             depth = quotes
+        else:
+            shown[i:place] = " " * (place - i)                            # a link may go on behind the signs of its quotation
         if fence:
             stop, loose = end_of_fence(text, end, fence[1] or fence[2], quotes, inner)
             if stop is None:

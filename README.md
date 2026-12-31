@@ -113,10 +113,11 @@ reported for the VS Code extension [Markdown PDF](https://github.com/yzane/vscod
 
 - `check PDF [PDF ...]` reads each PDF with a strict parser that accepts one narrow kind of file (see its limits below),
   and reads every link target held in a `/URI` entry. It fails a PDF when a target is local (a `file:` link, a Windows
-  drive or UNC path, an absolute or `~` path, or a relative path that climbs into a home folder) or when an action can
-  open another file (Launch, GoToR, GoToE, ImportData, SubmitForm, Thread, Sound, Movie, Rendition). It cross-checks its
-  own reading with poppler's `pdfinfo -url`, and fails when `pdfinfo` cannot run, reports any error, or finds more local
-  targets than its own reading. It prints one JSON report, which gives for each PDF the number of link targets and how
+  drive or UNC path, an absolute or `~` path, a relative path that climbs into a home folder, or an address for another
+  program that carries one of these, such as `vscode://file/home/<you>/NOTES.md`) or when an action can open another file
+  (Launch, GoToR, GoToE, ImportData, SubmitForm, Thread, Sound, Movie, Rendition). It cross-checks its own reading with
+  poppler's `pdfinfo -url`, and fails when `pdfinfo` cannot run, reports any error, or finds more local targets than its
+  own reading. It prints one JSON report, which gives for each PDF the number of link targets and how
   many are local, of which kinds, without the targets themselves.
 - `fix IN.pdf OUT.pdf RECORD.json EXPECTED_COUNT` rewrites each `file://` link as a relative link of the same byte
   length (`./` padding, then the path from the PDF's folder or the file name, then the query and fragment), so no object
@@ -155,8 +156,11 @@ fails.
 - It also reports `incomplete` when `pdfinfo` reports an error that has nothing to do with links, such as an annotation
   without a rectangle.
 - It reads link targets and action types only. It does not inspect JavaScript, metadata, embedded files or page text, such
-  as the words of a link, and it does not classify a link's query or fragment. A relative link that leaves the PDF's
-  folder without entering a home folder, such as `../other/NOTES.md`, passes.
+  as the words of a link, and it does not classify the query or fragment of a web, mail or relative link. A relative link
+  that leaves the PDF's folder without entering a home folder, such as `../other/NOTES.md`, passes.
+- It judges an address for another program by the path it carries, not by the program's name, and it can err both ways.
+  `things:///show` fails, though it names no file. `editor://open/srv/NOTES.md` passes: behind a name other than `file`
+  only a home or Users folder, `~` or a drive counts.
 - `fix` rewrites only `file://` links held in direct literal strings with no escapes but `\(` and `\)`. When the padding
   is odd it adds an empty fragment `#` to a link that has none, and refuses a link that already has a fragment; whether
   every PDF viewer follows such a link has not been established.
@@ -188,7 +192,7 @@ reports an error for, and is cross-checked by poppler; and a repair that changes
 python3 -m unittest discover -s tests
 ```
 
-90 tests on synthetic PDFs, writing only into temporary folders: 50 for `pdf_relative_links.py`, 40 for `missing_links.py`.
+99 tests on synthetic PDFs, writing only into temporary folders: 56 for `pdf_relative_links.py`, 43 for `missing_links.py`.
 
 ## Changes
 
