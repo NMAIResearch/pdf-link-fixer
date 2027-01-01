@@ -4,14 +4,15 @@ What to do or to know after an update, newest first.
 
 ## 1 January 2027
 
+- The README now starts with a Summary and links to `docs/DETAILS.md` for full requirements, path rules, command details and limits.
 - `check` passes a link only if the whole of it has one of a few shapes: a web or `ftp` address with the full name of a
   computer, a `mailto`, `tel`, `doi`, `urn` or `swh` address, a place in the PDF itself, or a relative link down from the PDF's
   folder. Every other link fails. Before, a `file://` link with a space before it passed, and so did a link for another program
   that names your folders, such as `vscode://file/home/<you>/NOTES.md`. Check a PDF again if it may hold such a link.
 - Some harmless links fail now too, such as `zotero://select/items/1`, `../other/NOTES.md`, `http://localhost:8000/` or
   `page.html#part/b`. Look at the link, then allow it with `--allow`, in `check` and in `fix`. A link that holds signs that
-  cannot be seen is refused even then, and so is one in which the tool recognises a place on a disk; the README lists what it
-  recognises.
+  cannot be seen is refused even then, and so is one in which the tool recognises a place on a disk; the README and
+  `docs/DETAILS.md` list what it recognises.
 - `fix` refuses every link that `check` fails and that it cannot rewrite. Before, it left some in the copy without a word. It
   also refuses a `file://` link with a space at an end or a control character, a link to a folder outside the PDF's, and one
   to a name without an ending, such as `LICENSE`, if that file is not on this computer: it could be a folder. A link with a
