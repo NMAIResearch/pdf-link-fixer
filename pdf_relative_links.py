@@ -16,25 +16,31 @@ and, when it fails, fix; a publication gate can run check on every shipped PDF. 
       dictionary gives the document's base, and a /URI dictionary anywhere else cannot be read. An /S or /Type given by an
       indirect reference is resolved. A second reader, poppler's `pdfinfo -url`, lists the link annotations' targets as a
       conforming reader resolves them.
-      A PDF fails when a link does not as a whole have a shape that leads to no place on a computer, or when an action can open
-      another file or resource (Launch, GoToR, GoToE, ImportData, SubmitForm, Thread, Sound, Movie, Rendition). These shapes
-      pass, with spaces and control characters around them dropped for all but the last, as browsers do:
-      - http, https and ftp addresses whose computer has a name with a dot that is not kept for this computer or a local network
-        (localhost, .local, .internal, .lan and the like); an address with a bare name or with numbers for a name fails;
-      - mailto:NAME@COMPUTER, tel:NUMBER, doi:10.NUMBER/..., urn:NAME:... and swh:1:KIND:HASH, each in its own basic form;
-      - a relative link: a way down from the PDF's folder by names that hold a letter or digit and no sign that cannot be seen,
-        its %-escapes read until none is left. Behind its ? or # there may be no backslash, no path that begins with a slash and
-        no .. as a name. A link with a folder home/<you>/ or Users/<you>/ in it fails too. Under a document base that is a web
-        address, every relative link is a web address.
-      What stands behind the computer's name, or behind the address, number or name that makes the other kinds, is not read.
-      Every other link counts as local, and its kind is found in this order. First everything that cannot be seen, and every
-      space, is taken out; if what is left is a place on a disk, or holds one (a plain way down to home/<you>/ does not), that is
-      the kind: file link, drive path, UNC path, absolute path (also //NAME/...) or home path (~, ../home/<you>, /home/<you>/ or
-      /Users/<you>/, also in an address for another program). Then, a link that holds a sign that cannot be seen or is not UTF-8,
-      or whose escapes need more than nine rounds, is a link that cannot be read. The rest is a path with .. or a link of
-      another kind. Only these two can be allowed: --allow LINK lets one link pass that you have looked at, written exactly as it
-      stands in the PDF. An address for another program can still name a folder that the tool does not know as one
-      (x-app://open/srv/NAME/...): look before you allow it.
+      A PDF fails when a link does not as a whole have one of the shapes below, or when an action can open another file or
+      resource (Launch, GoToR, GoToE, ImportData, SubmitForm, Thread, Sound, Movie, Rendition). The shapes:
+      - an http, https or ftp address whose computer has a name with a dot. Numbers do not count, nor do names kept for this
+        computer, a local network or tests: localhost, .local, .internal, .lan, .test and the others in KEPT;
+      - mailto:NAME@COMPUTER with such a name, tel:NUMBER, doi:10.NUMBER/..., urn:NAME:... and swh:1:KIND:HASH, each in its basic
+        form. Spaces and control characters around an address of these two sorts are dropped, as browsers do; no control character
+        may stand in it. What stands behind the computer's name, or behind the address, number or name that makes the other
+        kinds, is not read;
+      - a relative link, read to its plain form first, until no %-escape and no wide letter is left. Its signs are those of
+        ASCII that can be seen, the letters and digits of every script with their marks, dashes, quotation marks and spaces.
+        Before the first ? or # it is a way down from the PDF's folder: names with a letter or digit in each (or . alone), none
+        that begins with ~, begins or ends with a space or is a drive, no slash in front, no backslash; a folder's name ends in
+        a letter, a digit or one of . _ - ) ]. Behind the ? or # stand no slash, no backslash, no ~ and no |, and neither .. nor
+        a drive nor file: as a word of its own. A way through a folder home, Users, root or Documents and Settings into another
+        folder, or to a name without an ending, fails too. Under a document base that is a web address, every relative link is a
+        web address.
+      Every other link is stopped and counts as local. An author who has looked at one can let it pass with --allow LINK,
+      written exactly as it stands in the PDF. A link is refused even then when it cannot be read (it holds a sign that cannot
+      be seen or bytes that are not UTF-8, or its escapes need more than nine rounds), or when the tool recognises a place on
+      a disk in its plain form, all that cannot be seen taken out. It recognises file:, a drive (C:), a UNC path, ~/, ~NAME,
+      and a folder or file in home, Users, root or Documents and Settings (but not in a relative link that is otherwise a
+      plain way down), each at the beginning or inside, and an absolute path (//NAME/... too) at the beginning or right behind
+      a program's name. What stands behind the name of a computer elsewhere is not read here either, if the link begins with
+      that address or with view-source: and the like before it. This is a list of what the tool knows, and it can grow:
+      x-app://open/srv/NAME/ is not on it. So look before you allow.
       A PDF is incomplete, which also fails, when it holds anything the validator does not accept, when the second reader
       cannot run or writes anything to stderr (poppler reports syntax errors there, such as a page it cannot read, while
       still exiting 0), or when the second reader finds more local targets than the first. Prints one JSON report that names
@@ -52,9 +58,9 @@ and, when it fails, fix; a publication gate can run check on every shipped PDF. 
       cross-reference table stays valid. Refuses to overwrite OUT.pdf or RECORD.json; refuses an incomplete PDF, a
       file-opening action, a PDF that sets a document base, every other link that check would fail, a file:// link with a
       space at an end or a control character, one that leads to a folder outside the PDF's, one whose file is not here, or is
-      on another computer, and has a name without an ending such as .md (it could be a folder's name), and links to two
-      different files that would become the same link; and fails unless exactly EXPECTED_COUNT links are rewritten, every replacement keeps
-      its length and its parentheses balanced, no byte outside the rewritten strings changes and the result checks clean. A
+      on another computer, and has a name without an ending such as .md (it could be a folder's name), one that would fail the
+      check once it is rewritten, and links to two different files that would become the same link; and fails unless exactly
+      EXPECTED_COUNT links are rewritten, every replacement keeps its length and its parentheses balanced, no byte outside the rewritten strings changes and the result checks clean. A
       refusal of one link gives its page (or that it is a bookmark, or stands outside the pages) and its kind, and nothing of
       the link itself.
 
@@ -66,7 +72,6 @@ link. Review both before sharing them. An unexpected error prints only its class
 Limits: PDFs with object or cross-reference streams, encryption, incremental updates or indirect stream lengths are
 reported incomplete; JavaScript and embedded files are not inspected."""
 import hashlib
-import ipaddress
 import json
 import os
 import re
@@ -89,33 +94,41 @@ MAX_CHAIN = 8
 AROUND = bytes(range(0x21))                                               # what a browser drops around an address
 CONTROL = re.compile(rb"[\x00-\x1f\x7f]")
 MAX_ESCAPED = 10
-# A link passes only if the whole of it has one of these shapes, or is a plain relative link. A web address needs a name with a
-# dot whose last part is not kept for this computer or the local network (RFC 6761; RFC 6762 and its appendix G; RFC 8375).
-# What stands behind that name, or behind the address, number or name that makes the other kinds, is not read.
-HERE = rb"(?:localhost|localdomain|local|internal|intranet|private|corp|home|lan|(?<=home\.)arpa)"
-WEB = re.compile(rb"(?is)(?:https?|ftp)://(?:[a-z0-9_-]{1,63}\.)+(?!" + HERE + rb"\.?(?:[:/?#]|\Z))(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})"
-                 rb"\.?(?::[0-9]{1,5})?(?:[/?#].*)?")
-MAIL = rb"[!#-'*+\-.0-9=?A-Z^_`{|}~]+@[a-z0-9_-]+(?:\.[a-z0-9_-]+)+"
-OTHERS = re.compile(rb"(?is)mailto:" + MAIL + rb"(?:," + MAIL + rb")*(?:\?.*)?"
+# A link passes only by the shape of the whole of it: an address of one of these kinds, or a plain relative link (kind_of). A
+# computer needs a name with a dot whose last part is not one of KEPT, which stand for this computer, a local network or a test (RFC
+# 6761; RFC 6762, appendix G; RFC 8375; that list can grow). What stands behind that name, or behind the address, number or name that
+# makes the other kinds, is not read, but may hold no control character.
+KEPT = r"(?:localhost|localdomain|localnet|local|internal|intranet|private|corp|home|lan|test|invalid|(?<=home\.)arpa)"
+NAME = (r"(?:[a-z0-9_-]{1,63}\.)+(?!" + KEPT + r"(?![a-z]))(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})").encode("ascii")
+REST = rb"[^\x00-\x1f\x7f]*"
+WEB = re.compile(rb"(?i)(?:https?|ftp)://" + NAME + rb"\.?(?::[0-9]{1,5})?(?:[/?#]" + REST + rb")?")
+MAIL = rb"[!#-'*+\-.0-9=?A-Z^_`{|}~]+@" + NAME
+OTHERS = re.compile(rb"(?i)mailto:" + MAIL + rb"(?:," + MAIL + rb")*(?:\?" + REST + rb")?"
                     rb"|doi:10\.[0-9]{4,9}(?:\.[0-9]+)*/[!-~]+"
                     rb"|urn:[a-z0-9][a-z0-9-]{0,30}[a-z0-9]:[!-.0-\[\]-~][!-~]*"
                     rb"|swh:1:(?:cnt|dir|rel|rev|snp):[0-9a-f]{40}(?:;[!-~]*)?"
                     rb"|tel:\+?[0-9*#(][0-9*#(). -]*(?:;[!-~]*)?")
 NAMED = re.compile(rb"[^/\\?#]*:|\\\\")                                     # begins with a kind, a drive or a computer's name
-# Signs that Unicode counts as letters or marks though nothing is seen of them (Default_Ignorable_Code_Point)
+# Signs of which nothing is seen though Unicode counts them as letters, marks or symbols: those of Default_Ignorable_Code_Point, some
+# blanks, and the sign that stands for bytes that are not UTF-8
 UNSEEN = frozenset(map(chr, (0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0, 0x180F, *range(0x180B, 0x180E), *range(0xFE00, 0xFE10),
-                             *range(0xE0100, 0xE01F0))))
+                             *range(0xE0100, 0xE01F0), 0x2800, 0x13441, 0x13442, 0x16FE4, 0x1D159, 0xFFFD)))
 MARKS = ("Mc", "Me", "Mn", "Pd", "Pf", "Pi")                              # marks on letters, dashes and quotation marks
-# How a place on a disk begins, in the order of its kinds; and the same inside another program's address or behind a ? or #
+# The places on a disk that the tool recognises and that --allow cannot let pass, a list that can grow: how one begins; how one stands
+# inside a link, behind a sign that is no letter or digit; a way into a folder that holds home folders (HOME); and a path right behind
+# a program's name (ABSOLUTE). A web address is read only as far as its computer's name (ELSEWHERE).
 BEGINS = re.compile(r"(?i)(file:)|([a-z][:|])|(\\\\)|(~)|([/\\])")
-INSIDE = re.compile(r"(?i)(?<![a-z0-9+.-])(file:)[/\\]|(?<![a-z0-9+.-])([a-z][:|])[/\\]|(\\\\)"
-                    r"|((?<![\w.%~-])~[\w.-]*[/\\]|[/\\](?:home|users)[/\\]+[^/\\?#&]+[/\\])")
+INSIDE = re.compile(r"(?i)((?<![^\W_])file:)|((?<![^\W_])[a-z][:|][/\\]|(?<!\w)[a-z]:(?=[^\s/\\])(?![0-9a-f:.]{0,45}\]))"
+                    r"|(\\\\)|((?<![^\W_])~(?:[\w.-]*[/\\]|(?![0-9\s])))")
 PLACES = ("file link", "drive path", "UNC path", "home path", "absolute path")
-PROGRAM = re.compile(r"[^/\\?#:]*:")
-COMPUTER = re.compile(r"(?i)//(?:(\[[0-9a-f:.]+\]|[0-9]+(?:\.[0-9]+){3})|((?:[a-z0-9_-]+\.)*[a-z][a-z0-9_-]+)\.?)(?::[0-9]*)?(?=[/\\?#]|\Z)")
-A_HOME = re.compile(r"(?i)(?:^|[/\\])(?:home|users)[/\\]+[^/\\]")
-INTO_A_HOME = re.compile(r"(?i)(?<![\w.~-])(?:home|users)/+[^/]+/")
-A_PATH_BEHIND = re.compile(r"\\|[^\w.)\]-]/|[^\w./]\.\.(?:/|\Z)")           # in the part from the ? or # on
+HOMES = r"(?:home|users|root|documents.?and.?settings)"                   # where a system keeps its users' folders, and root's own
+HOME = re.compile(r"(?i)(?<![\w.~-])" + HOMES + r"[/\\]+[^/\\?#&\s]")
+ABSOLUTE = re.compile(r"(?i)^(?:[^/\\?#:]*:)+[/\\](?![/\\])|(?:https?|ftp)://[/\\]")
+ELSEWHERE = re.compile(r"(?i)(?:[^/\\?#:]*:)*?((?:https?|ftp)://(?:[\w-]+\.)+(?!" + KEPT + r"(?![\w-]))[^\W\d_][\w-]*\.?(?=[:/?#]|\Z))")
+# What a relative link may not hold: a way into such a folder (a file with an ending right in it is none), and, behind its ? or #,
+# anything that a path needs
+INTO_A_HOME = re.compile(r"(?i)(?:^|/)" + HOMES + r"/+(?:[^/]+/|\.?[^/.]+\Z)")
+BEHIND = re.compile(r"(?i)[/\\~|]|(?<!\w)(?:\.\.(?!\w)|[a-z]:)")
 FILE_ACTIONS = ("GoToE", "GoToR", "ImportData", "Launch", "Movie", "Rendition", "Sound", "SubmitForm", "Thread")
 STREAM_TYPES = ("ObjStm", "XRef")
 READER_TYPES = ("Annotation", "Widget")
@@ -469,105 +482,95 @@ def fully_read(part):
     return None
 
 
+def plain_form(link):
+    """A link as (every sign that its escapes stand for, the same with its letters as plain ones), or None if that takes too long. Both
+    are read on until nothing changes, as wide letters can stand for an escape."""
+    signs = text = ""
+    for _ in range(MAX_ESCAPED):
+        read = fully_read(link)
+        if read is None:
+            return None
+        signs += read.decode("utf-8", "replace")
+        text = unicodedata.normalize("NFKC", read.decode("utf-8", "replace"))
+        link = text.encode("utf-8")
+        if unquote_to_bytes(link) == link:
+            return signs, text
+    return None
+
+
 def seen(sign):
-    """Whether a sign is a printable ASCII one, a letter or digit of any script, a mark on one, a dash or a quotation mark."""
+    """Whether a sign may stand in a relative link that passes: printable ASCII, a letter or digit of any script, a mark on one, a
+    dash or a quotation mark."""
     return " " <= sign <= "~" or sign not in UNSEEN and (sign.isalnum() or unicodedata.category(sign) in MARKS)
 
 
-def plain_relative(link):
-    """None if the whole of a relative link, its escapes read, is a way down from the PDF's folder by names that can be seen;
-    otherwise False, or True if all that speaks against it is a folder below that looks like somebody's home folder."""
-    cut = re.search(rb"[?#]|\Z", link).start()
-    path, behind = (fully_read(part).decode("utf-8") for part in (link[:cut], link[cut:]))
-    if "\\" in path or A_PATH_BEHIND.search(behind):
+def shown(sign):
+    """Whether a person who looks at a link sees this sign, or a plain space."""
+    return sign.isprintable() and sign not in UNSEEN
+
+
+def way_down(path):
+    """Whether the part of a relative link before its ? or # leads down from the PDF's folder: names of folders and of a file, each
+    with a letter or digit, no space at its ends and no ~ before it. A folder's name does not end in a sign such as = or :."""
+    names = path.split("/")
+    if "\\" in path or path[:1] == "/" or ":" in names[0] or any(re.match(r"(?i)[a-z][:|]", name) for name in names):
         return False
-    bare, behind = (unicodedata.normalize("NFKC", part).replace(" ", "") for part in (path, behind))
-    if re.match(r"[/~]|[^/]*:", bare) or re.search(r"(?i)(?:^|/)[a-z][:|]", bare):
-        return False
-    for name in path.split("/"):
-        if name not in ("", ".") and (name[0] in " ~" or name[-1] == " " or not any(sign.isalnum() for sign in name)):
+    for name in names[:-1]:
+        if name and not (name[-1].isalnum() or name[-1] in "._-)]" or unicodedata.category(name[-1])[0] == "M"):
             return False
-    if INTO_A_HOME.search(behind) or re.search(r"[?#=&:]", bare) and INSIDE.search(bare):
-        return False
-    return True if INTO_A_HOME.search(bare) else None
+    return all(name in ("", ".") or name[0] not in " ~" and name[-1] != " " and any(map(str.isalnum, name)) for name in names)
 
 
-def on_a_disk(text):
-    """The kind of place on a disk that a cleaned link is or holds, one of PLACES, or None. What stands behind the name of a
-    program (view-source:file:///...) is looked at like the link itself; a web address on another computer is not."""
-    i = 0
-    while True:
-        found = BEGINS.match(text, i)
-        if found:
-            return PLACES[found.lastindex - 1]
-        program = PROGRAM.match(text, i)
-        if not program:
-            break
-        i = program.end()
-        if text[i:i + 1] in ("/", "\\") and re.search(r"(?i)(?<![a-z0-9+.-])[a-z]:\Z", program[0]):
-            return "drive path"
-        if text.startswith("//", i):
-            if program[0].lower() in ("http:", "https:", "ftp:"):
-                if not BEGINS.match(text, i + 2) and on_another_computer(text, i):
-                    return None
-                i += 2
-            else:
-                i = re.compile(r"/+").match(text, i).end()
-    found = INSIDE.search(text)
+def on_a_disk(text, down):
+    """The kind of place on a disk that a link in its plain form begins with or holds, one of PLACES, or None. In a plain way down from
+    the PDF's folder a folder called home is none."""
+    web = ELSEWHERE.match(text)
+    end = web.start(1) if web else len(text)
+    found = BEGINS.match(text) or INSIDE.search(text, 0, end)
     if found:
         return PLACES[found.lastindex - 1]
-    path = re.split(r"[?#]", text, maxsplit=1)[0]
-    return "home path" if ".." in re.split(r"[/\\]", path) and A_HOME.search(path) else None
-
-
-def on_another_computer(text, i):
-    """Whether a web address whose // is at i names a computer that is not this one."""
-    found = COMPUTER.match(text, i)
-    if not found:
-        return False
-    if found[2]:
-        return not re.search(r"(?i)(?:^|\.)localhost$|(?:^|\.)localdomain$", found[2])
-    try:
-        number = ipaddress.ip_address(found[1].strip("[]"))
-    except ValueError:
-        return False
-    return not (number.is_loopback or number.is_unspecified or number.is_link_local)
+    if HOME.search(text, re.search(r"[?#]|\Z", text).start() if down else 0, end):
+        return "home path"
+    return "absolute path" if ABSOLUTE.search(text, 0, end) else None
 
 
 def local_kind(value, base=None):
-    """None for a link known to lead to no place outside the PDF's folder on this computer, otherwise its kind, one of
-    LOCAL_KINDS. Under a document base that is a web address, a relative link is a web address; under any other base it fails
-    when it would fail alone or when the base does."""
+    """None for a link that passes by its shape, otherwise its kind, one of LOCAL_KINDS. Under a document base that is a web address, a
+    relative link is a web address; under any other base it fails when it would fail alone, when the base does, or when both
+    together are a place on a disk."""
     link = value.strip(AROUND)
     if WEB.fullmatch(link) or OTHERS.fullmatch(link):
         return None
     relative = not NAMED.match(link)
     if relative and base is not None and WEB.fullmatch(base.strip(AROUND)):
         return None
-    kind = kind_of(value.strip(b" "), relative)
-    return local_kind(base) or kind if relative and base is not None and (kind is None or kind in ALLOWABLE) else kind
+    kind = kind_of(value, relative)
+    if not relative or base is None or kind and kind not in ALLOWABLE:
+        return kind
+    together = kind_of(base + value, False)
+    return together if together in PLACES else local_kind(base) or kind
 
 
 def kind_of(link, relative):
-    """The kind of a link that has none of the shapes WEB and OTHERS. The order is what makes --allow safe. First, everything
-    that cannot be seen is taken out of it, and if a place on a disk is left, that is its kind, whatever else it looks like.
-    Second, a relative link passes if the whole of it is plain. Third, a link with anything in it that cannot be seen or read
-    has a kind of its own. Only what is left then can be allowed. (A plain way down to a folder home/<you>/ is no place on a disk
-    of its own, so it can be allowed too.)"""
-    plain = fully_read(link)
-    if plain is None:
+    """The kind of a link that has none of the shapes WEB and OTHERS, or None for a plain relative link. It is read to its plain form
+    first, and that form is judged as a whole, in this order. If a place on a disk is found once all that cannot be seen is taken out,
+    with the spaces or without them, that is its kind. If it is a plain way down, it passes. If it holds anything that cannot be seen
+    or read, it has a kind of its own. Only what is left then can be allowed."""
+    form = plain_form(link)
+    if form is None:
         return UNCLEAR
-    text = plain.decode("utf-8", "replace")
-    clear = all(map(seen, text))
-    place = on_a_disk("".join(sign for sign in unicodedata.normalize("NFKC", text) if sign != " " and seen(sign)))
-    homelike = plain_relative(link) if clear and relative else False
-    if place and not homelike:
+    signs, text = form
+    cut = re.search(r"[?#]|\Z", text).start()
+    path, behind = text[:cut], text[cut:]
+    down = relative and all(map(seen, signs)) and way_down(path)
+    visible = "".join(filter(shown, text))
+    place = on_a_disk(visible.replace(" ", ""), down) or on_a_disk(visible, down)
+    if place:
         return place
-    if homelike is None:
+    if down and not BEHIND.search(behind) and not INTO_A_HOME.search(path.replace(" ", "")):
         return None
-    if not clear:
+    if not all(map(shown, signs)):
         return UNCLEAR
-    path = re.split(r"[?#]", text, maxsplit=1)[0]
     return "path with .." if relative and ".." in re.split(r"[/\\]", path) else "link of another kind"
 
 
@@ -700,7 +703,10 @@ def check(paths, allowed=frozenset()):
                        "unsupported": sorted(found["unsupported"]), **({"links_allowed": found["allowed"]} if allowed else {})})
         if status == "fail" and kinds:
             failing = [t for t in found["targets"] if t["kind"]]
-            print(f"{path}: " + "; ".join(dict.fromkeys(f"{t['place']}, {t['kind']}" for t in failing)) + ". pdfinfo -url shows the links of the pages."
+            on_pages = [t["place"].startswith("page ") for t in failing]
+            print(f"{path}: " + "; ".join(dict.fromkeys(f"{t['place']}, {t['kind']}" for t in failing)) + "."
+                  + (" pdfinfo -url shows the links of the pages." if any(on_pages) else "")
+                  + (" pdfinfo does not show a bookmark or a link outside the pages; grep -a /URI does." if not all(on_pages) else "")
                   + (" A path with .. or a link of another kind can be allowed once you have looked at it (--allow)."
                      if any(t["kind"] in ALLOWABLE for t in failing) else ""), file=sys.stderr)
     status = "pass" if all(r["status"] == "pass" for r in report) else "fail"
@@ -771,8 +777,8 @@ def replacement_for(old, folder):
         raise ValueError("the rewritten link would change length or leave unbalanced parentheses")
     still = local_kind(unescaped(new))
     if still:
-        raise ValueError(f"the new link would still fail the check ({still}), because of a name that begins with ~ or holds a sign this "
-                         "tool does not read, or because of what stands behind the ? or #")
+        raise ValueError(f"the new link would still fail the check ({still}), because of a name that begins with ~ or holds a sign that "
+                         "does not pass, of a folder called home, Users, root or Documents and Settings, or of what stands behind the ? or #")
     path = unquote_to_bytes(unescaped(path))
     return new, unescaped(kept).decode("latin-1"), (host, path if host else os.path.realpath(path))
 
