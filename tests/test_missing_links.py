@@ -280,7 +280,11 @@ class MissingLinks(unittest.TestCase):
                 ("Words\n[b]: https://example.org/1\n\n[b]\n", ["https://example.org/1"]), ("Words\n[b]: https://example.org/1\n", []),
                 ("[b]: https://example.org/1\n\nWords\n[b]: https://example.org/2\n", ["https://example.org/1"]),
                 ("Words\n[b]: https://example.org/2\n\n[b]: https://example.org/1\n", ["https://example.org/1"]),
-                ("Words\n[b]: https://example.org/1\n[b]: https://example.org/2\n\n[b]\n", ["https://example.org/1"])):
+                ("Words\n[b]: https://example.org/1\n[b]: https://example.org/2\n\n[b]\n", ["https://example.org/1"]),
+                ("[a\n[b]: https://example.org/1](https://example.org/2)\n\nSee [b].\n", ["https://example.org/2"]), ("[x [b] y\n[b]: https://example.org/1](https://example.org/2)\n", ["https://example.org/2"]),
+                ("[a\n[b]: https://example.org/(1)](https://example.org/2)\n\n[b]\n", ["https://example.org/2"]), ("[a\n[b]: x](https://example.org/2)\n\n[b]\n", ["https://example.org/2"]),
+                ("[a\n[b]: https://example.org/1][c]\n\n[c]: https://example.org/3\n\n[b]\n", ["https://example.org/3"]), ("Words\n[b]: http://[2001:db8::1]/x\n\n[b]\n", ["http://[2001:db8::1]/x"]),
+                ("Words\n[b]: https://example.org/1\\]\n\n[b]\n", ["https://example.org/1]"]), ("Words\n[b]: <https://example.org/1]>\n\n[b]\n", ["https://example.org/1]"] * 2)):
             with self.subTest(text):
                 self.assertEqual(self.addresses(text), addresses)
 

@@ -261,11 +261,11 @@ def destination(text, i):
     return address if WEB.match(address) else None, i
 
 
-def in_pairs(address):
-    """Whether the round brackets of an address come in pairs, as Markdown asks; not asked of one in <...>."""
+def in_pairs(address, pair="()"):
+    """Whether the round brackets of an address come in pairs, as Markdown asks, or the square ones; not asked of one in <...>."""
     depth = 0
-    for sign in re.findall(r"[()]", "" if address[0] == "<" else re.sub(r"\\.", "", address)):
-        depth += 1 if sign == "(" else -1
+    for sign in "" if address[0] == "<" else re.sub(r"\\.", "", address):
+        depth += (sign == pair[0]) - (sign == pair[1])
         if depth < 0:
             return False
     return not depth
@@ -283,11 +283,11 @@ def in_markdown(text):
             known.setdefault(label(m[1]), m[2][1:-1] if m[2][0] == "<" else m[2])
             mask[i:m.end()] = re.sub(r"[^\n]", " ", m[0])
             i = SPACES.match(shown, min(m.end() + 1, end)).end()
-        while i < end:                                                    # some programs take one on a line of its own later too:
-            line = shown.find("\n", i, end)                               # it counts, and hides nothing of the text around it
+        while i < end:                                                    # some programs take one on a line of its own later too: it
+            line = shown.find("\n", i, end)                               # counts, hides nothing, and is none if it ends a link around it
             line = end if line < 0 else line
             m = DEFINITION.match(shown, i, line)
-            if m and label(m[1]):
+            if m and label(m[1]) and in_pairs(m[2], "[]"):
                 later[i] = label(m[1]), m[2][1:-1] if m[2][0] == "<" else m[2]
             i = SPACES.match(shown, min(line + 1, end)).end()
     later = {i: pair for i, pair in later.items() if pair[0] not in known}
