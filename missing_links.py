@@ -27,13 +27,17 @@ QUOTE = re.compile(r"[ \t]*> ?")
 ITEM = re.compile(r"[-+*](?=[ \t\n]|\Z)|\d{1,9}[.)](?=[ \t\n]|\Z)")
 RULE = re.compile(r"(?:=+|(?:-[ \t]*)+|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$", re.M)       # a line across, or one under a heading
 HEADING = re.compile(r"#{1,6}(?=[ \t\n]|\Z)")
+HTML = re.compile(r"(?i)</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|"
+                  r"dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|"
+                  r"link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|"
+                  r"thead|title|tr|track|ul)(?=[ \t\n>]|/>|\Z)")                       # what opens a block of HTML
 FENCE = re.compile(r"(?:(`{3,})[^`\n]*|(~{3,})[^\n]*)$", re.M)
 UNDER_A_TABLE_HEAD = re.compile(r"(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$", re.M)
 PIPE = re.compile(r"\\.|\|")
 TITLE = r"(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\))"
-DEFINITION = re.compile(r"^(?:[ \t]*(?:>|[-+*](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*\[(?!\^)((?:[^\[\]\\\n]|\\.|\n(?![ \t]*[\n>]))+)\]:"
+DEFINITION = re.compile(r"\[(?!\^)((?:[^\[\]\\\n]|\\.|\\?\n)+)\]:"
                         r"[ \t]*(?:\n[ \t]*)?(<[^<>\n]*>|[^\s<]\S*)(?:[ \t]*(?:\n[ \t]*)?(?<=\s)" + TITLE + r")?[ \t]*$", re.M)
-TAG = re.compile(r"(?i)<(?:a|area)((?:\s+[a-z_:@][\w.:@-]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+))?)*)\s*/?>")
+TAG = re.compile(r"(?i)<(?:a|area)((?:\s+[a-z_:@][\w.:@-]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`][^\s\"'<>`]*))?)*)\s*/?>")
 ATTRIBUTE = re.compile(r"([^\s\"'>/=]+)(?:\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s\"'>][^\s>]*))?")      # as a browser reads it
 AUTOLINK = re.compile(r"(?i)<((?:https?://|mailto:)[^\s<>]*)>|<([\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+)>")
 SECOND = re.compile(r"\[((?:[^\[\]\\]|\\.)*)\]")
@@ -71,18 +75,21 @@ def width(spaces, column=0):
 
 def line_start(text, i):
     """What stands before the words of the line at i: (number of quotation signs, whether a list item opens, and behind the
-    last quotation sign: column of the first list sign, columns of the words of the items, column of the first word, its place)."""
-    quotes, opens, sign, items, column = 0, False, None, [], 0
+    last quotation sign: column of the first list sign, columns of the words of the items, column of the first word; column of
+    the first quotation sign and of the words of the item that opens before it; the place of the first word)."""
+    quotes, opens, sign, items, column, lead, holder = 0, False, None, [], 0, 0, 0
     while True:
         m = QUOTE.match(text, i) if quotes < DEEPEST else None
         if m:
+            if not quotes:
+                lead, holder = column + width(SPACES.match(text, i)[0], column), items[-1] if items else 0
             quotes, sign, items, column, i = quotes + 1, None, [], 0, m.end()
             continue
         spaces = SPACES.match(text, i)
         m = ITEM.match(text, spaces.end()) if len(items) < DEEPEST and not RULE.match(text, spaces.end()) else None
         column, i = column + width(spaces[0], column), spaces.end()
         if not m:
-            return quotes, opens, sign, items, column, i
+            return quotes, opens, sign, items, column, lead, holder, i
         opens, sign, column, i = True, column if sign is None else sign, column + len(m[0]), m.end()
         gap = width(SPACES.match(text, i)[0], column)
         items.append(column + (gap if 0 < gap < 5 else 1))
@@ -113,9 +120,11 @@ def end_of_fence(text, i, mark, quotes, inner):
 
 def without_code(text):
     """(text with fenced code, comments and settings at the top blanked, and the signs of a quotation inside a paragraph; the
-    text with that code and code spans masked; places of the web addresses left out by that). A code sign or a comment ends in its own paragraph, heading or table cell. What nothing
-    closes is read as text: better one link too many than one too few."""
+    text with that code and code spans masked; places of the web addresses left out by that; where each paragraph begins and
+    ends). A code sign or a comment ends in its own paragraph, heading or table cell. What nothing closes is read as text:
+    better one link too many than one too few."""
     shown, mask, left_out, n, last_comment = list(text), list(text), [], len(text), text.rfind("-->")
+    paragraphs = []
 
     def hide(start, end, code_span=False):
         for k in range(start, end):
@@ -166,28 +175,32 @@ def without_code(text):
     settings = SETTINGS.match(text)
     i = settings.end() if settings else 0
     hide(0, i)
-    paragraph, depth, items, table, loose = None, 0, [], False, 0
+    paragraph, depth, items, table, loose, raw, outer = None, 0, [], False, 0, False, 0
     while i < n:
         end = text.find("\n", i)
         end = n if end < 0 else end
-        quotes, opens, sign, new, column, place = line_start(text, i)
+        quotes, opens, sign, new, column, lead, holder, place = line_start(text, i)
         if i < loose:                                                     # after a fence that nothing closes: line by line
             read(place, end)
+            paragraphs.append((place, end))
             i = end + 1
             continue
+        left = quotes > 0 and lead < outer                                # a quotation beside the list item that held the last one
         open_items = items if quotes == depth else []
         inner = max(new or [c for c in open_items if c <= column], default=0)      # where the words of the innermost block begin
         far_in = column - inner > 3                                       # too far in for a sign: code, or a line that goes on
         fence, comment = None if far_in else FENCE.match(text, place), not far_in and text.startswith("<!--", place)
-        rule, heading = RULE.match(text, place), HEADING.match(text, place)
-        if (paragraph is None or opens or quotes > depth or place >= end or fence or comment or rule or heading
+        rule, heading, tag = RULE.match(text, place), HEADING.match(text, place), not far_in and HTML.match(text, place)
+        if (paragraph is None or opens or left or quotes > depth or place >= end or fence or comment or rule or heading
+                or tag and not raw or raw and (quotes != depth or any(c > column for c in items))  # HTML ends with its list item
                 or starts_table(end, quotes, place)):                     # else a paragraph goes on, perhaps further out
             if paragraph is not None:
                 read(paragraph, i)
+                paragraphs.append((paragraph, i))
                 paragraph = None
             table = table and quotes == depth
             items = [c for c in open_items if c <= (sign if new else column)] + new if new or place < end else open_items
-            depth = quotes
+            depth, outer = quotes, holder or (outer if quotes and not left else 0)
         else:
             shown[i:place] = " " * (place - i)                            # a link may go on behind the signs of its quotation
         if fence:
@@ -205,16 +218,18 @@ def without_code(text):
             read(stop, end)
         elif heading or comment or far_in and paragraph is None and place < end:
             read(place, end)
+            paragraphs.append((place, end))
         elif place < end and not rule:
             if table and not opens or paragraph is None and starts_table(end, quotes, place):
                 cells(place, end)
                 table, i = True, end + 1
                 continue
-            paragraph = place if paragraph is None else paragraph
+            paragraph, raw = (place, bool(tag)) if paragraph is None else (paragraph, raw)
         table, i = False, end + 1
     if paragraph is not None:
         read(paragraph, n)
-    return "".join(shown), "".join(mask), left_out
+        paragraphs.append((paragraph, n))
+    return "".join(shown), "".join(mask), left_out, paragraphs
 
 
 def destination(text, i):
@@ -246,14 +261,33 @@ def destination(text, i):
     return address if WEB.match(address) else None, i
 
 
+def in_pairs(address):
+    """Whether the round brackets of an address come in pairs, as Markdown asks; not asked of one in <...>."""
+    depth = 0
+    for sign in re.findall(r"[()]", "" if address[0] == "<" else re.sub(r"\\.", "", address)):
+        depth += 1 if sign == "(" else -1
+        if depth < 0:
+            return False
+    return not depth
+
+
 def in_markdown(text):
     """((line, address) of every link in a Markdown text, lines of the web addresses left out)."""
-    shown, mask, left_out = without_code(text)
+    shown, mask, left_out, paragraphs = without_code(text)
     known, mask = {}, list(mask)
-    for m in DEFINITION.finditer(shown):
-        if label(m[1]):
-            known.setdefault(label(m[1]), m[2][1:-1] if m[2][0] == "<" else m[2])
-            mask[m.start():m.end()] = re.sub(r"[^\n]", " ", m[0])
+    for i, end in paragraphs:
+        first = True                                                      # a definition over two lines stands only where its
+        while i < end:                                                    # paragraph begins; one on one line counts later too
+            line = shown.find("\n", i, end)
+            line = end if line < 0 else line
+            m = DEFINITION.match(shown, i, end if first else line)
+            if m and label(m[1]) and ("\n" not in m[0] or in_pairs(m[2])):
+                known.setdefault(label(m[1]), m[2][1:-1] if m[2][0] == "<" else m[2])
+                mask[i:m.end()] = re.sub(r"[^\n]", " ", m[0])
+                line = max(line, m.end())
+            else:
+                first = False
+            i = SPACES.match(shown, min(line + 1, end)).end()
     mask, found, opened, i = "".join(mask), [], [], 0
 
     def add(place, address):

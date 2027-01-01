@@ -257,6 +257,38 @@ class MissingLinks(unittest.TestCase):
                 self.assertEqual(self.addresses(text), [])
         self.assertEqual(self.addresses("[words]:\n> <https://example.org/a>"), ["https://example.org/a"])
 
+    def test_a_definition_over_two_lines_stands_where_a_paragraph_begins(self):
+        for text in ("See [Foo bar].\n[Foo\nbar]: https://example.org/a\n", "> See [Foo bar].\n> [Foo\n> bar]: https://example.org/a\n",
+                     "[Foo - bar]\n\n[Foo\n- bar]: https://example.org/a\n", "[Foo # bar]\n\n[Foo\n# bar]: https://example.org/a\n",
+                     "[a]\n\n[a]: https://example.org/a \"T\n\nU\"\n", "[a]\n\n[a]:\nhttps://example.org/a)\n", "[a]\n\n[a]:\nhttps://example.org/a)(\n"):
+            with self.subTest(text):
+                self.assertEqual(self.addresses(text), [])
+        for text in ("[a\\ b]\n\n[a\\\nb]: https://example.org/a\n", "[x]: https://example.org/b\n[Foo\nbar]: https://example.org/a\n\n[Foo bar]\n",
+                     "- > words\n> [Foo\n> bar]: https://example.org/a\n>\n> [Foo bar]\n", "- <div>\n[Foo\nbar]: https://example.org/a\n\n[Foo bar]\n",
+                     "> <p>x</p>\n[Foo]:\nhttps://example.org/a\n\n[Foo]\n", "See [a].\n[a]: https://example.org/a\n", "[a]\n\n[a]:\nhttps://example.org/a\n'T'\n", "- Words\n  <div>\n[Foo\nbar]: https://example.org/a\n\n[Foo bar]\n",
+                     "[a]\n\n    [a]: https://example.org/a\n", "```\n[a]: https://example.org/a\n\n[a]\n"):
+            with self.subTest(text):
+                self.assertEqual(self.addresses(text), ["https://example.org/a"])
+        self.assertEqual(self.addresses("[Foo\nbar]: https://example.org/a\n[x\ny]: https://example.org/b\n\n[Foo bar] [x y]\n"), ["https://example.org/a", "https://example.org/b"])
+        self.assertEqual(self.addresses("[a] [b]\n\n[a]: https://example.org/a)\n[b]: https://example.org/b(\n"), ["https://example.org/a)", "https://example.org/b("])
+        self.assertEqual(self.addresses("[a]\n\n[a]:\n<https://example.org/a b)>\n"), ["https://example.org/a b)"])
+
+    def test_what_only_looks_like_a_definition_hides_no_link(self):
+        """Texts in which a former version of this program found a link less than the one before it."""
+        first, second, third = "https://example.org/1", "https://example.org/2", "https://example.org/3"
+        for text, wanted in ((f"> [a\n  [x]:\n> b]({second})\n", [second]),
+                             (f"> [a [y][x]\n>   [w](\n  > [w]( href='{first}'>t</a> `c`\n  [x]:\n> b]({second})\n  <a\n  > [x]: {third}\n", [second, third, third]),
+                             (f"# H\n- > ```\n[x]: {first}\n[y][x]\n   <{third}> [y][x] [x][Foo\n1. [x]:\n  > [x]:\n> [w](\n", [first, third] + [first] * 4),
+                             (f"`c` [x][Foo {first})\n> [x]: {second}\nhref='{first}'>t</a>\n  > [a]({third}) [y][x]\n>   [x]:\n> [Foo\n", [second, third, second, second])):
+            with self.subTest(text):
+                self.assertEqual(self.addresses(text), wanted)
+
+    def test_an_html_link_in_markdown_may_leave_out_quotation_marks(self):
+        for text in ("<div>\n<a href=https://example.org/?id=5>a</a>\n</div>\n", "<table><tr><td><a class=x href=https://example.org/?id=5 >a</a></td></tr></table>\n",
+                     "Words <a href=https://example.org/?id=5>a</a>\n"):
+            with self.subTest(text):
+                self.assertEqual(self.addresses(text), ["https://example.org/?id=5"])
+
     def test_an_html_address_without_quotation_marks_is_whole(self):
         text = "<p><a href=https://example.org/?id=5&amp;b='c'>a</a>\n<a class=x href=https://example.org/b/>b</a> <a href = https://example.org/c?d=e=f title=t>c</a></p>"
         self.assertEqual(tool.in_html(text)[0], [(1, "https://example.org/?id=5&b='c'"), (2, "https://example.org/b/"), (2, "https://example.org/c?d=e=f")])
