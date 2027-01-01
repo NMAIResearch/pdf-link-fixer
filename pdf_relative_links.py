@@ -24,16 +24,17 @@ and, when it fails, fix; a publication gate can run check on every shipped PDF. 
       - mailto:NAME@COMPUTER, tel:NUMBER, doi:10.NUMBER/..., urn:NAME:... and swh:1:KIND:HASH, each in its own basic form;
       - a relative link: a way down from the PDF's folder by names that hold a letter or digit and no sign that cannot be seen,
         its %-escapes read until none is left. Behind its ? or # there may be no backslash, no path that begins with a slash and
-        no .. as a name. A link with a folder home/NAME/ or Users/NAME/ in it fails too. Under a document base that is a web
+        no .. as a name. A link with a folder home/<you>/ or Users/<you>/ in it fails too. Under a document base that is a web
         address, every relative link is a web address.
       What stands behind the computer's name, or behind the address, number or name that makes the other kinds, is not read.
       Every other link counts as local, and its kind is found in this order. First everything that cannot be seen, and every
-      space, is taken out; if what is left is a place on a disk, or holds one (a plain way down to home/NAME/ does not), that is
-      the kind: file link, drive path, UNC path, absolute path (also //NAME/...) or home path (~, ../home/NAME, /home/NAME/ or
-      /Users/NAME/, also in an address for another program). Then, a link that holds a sign that cannot be seen or is not UTF-8,
-      or whose escapes need more than nine rounds, is a link that cannot be read. The rest is a path with .. or a link of another kind. Only these two can be allowed:
-      --allow LINK lets one link pass that you have looked at, written exactly as it stands in the PDF. An address for another
-      program can still name a folder that the tool does not know as one (x-app://open/srv/NAME/...): look before you allow it.
+      space, is taken out; if what is left is a place on a disk, or holds one (a plain way down to home/<you>/ does not), that is
+      the kind: file link, drive path, UNC path, absolute path (also //NAME/...) or home path (~, ../home/<you>, /home/<you>/ or
+      /Users/<you>/, also in an address for another program). Then, a link that holds a sign that cannot be seen or is not UTF-8,
+      or whose escapes need more than nine rounds, is a link that cannot be read. The rest is a path with .. or a link of
+      another kind. Only these two can be allowed: --allow LINK lets one link pass that you have looked at, written exactly as it
+      stands in the PDF. An address for another program can still name a folder that the tool does not know as one
+      (x-app://open/srv/NAME/...): look before you allow it.
       A PDF is incomplete, which also fails, when it holds anything the validator does not accept, when the second reader
       cannot run or writes anything to stderr (poppler reports syntax errors there, such as a page it cannot read, while
       still exiting 0), or when the second reader finds more local targets than the first. Prints one JSON report that names
@@ -480,8 +481,8 @@ def plain_relative(link):
     path, behind = (fully_read(part).decode("utf-8") for part in (link[:cut], link[cut:]))
     if "\\" in path or A_PATH_BEHIND.search(behind):
         return False
-    bare, behind = (unicodedata.normalize("NFKC", part) for part in (path, behind))
-    if re.match(r"[/~]|[^/]*:", bare):
+    bare, behind = (unicodedata.normalize("NFKC", part).replace(" ", "") for part in (path, behind))
+    if re.match(r"[/~]|[^/]*:", bare) or re.search(r"(?i)(?:^|/)[a-z][:|]", bare):
         return False
     for name in path.split("/"):
         if name not in ("", ".") and (name[0] in " ~" or name[-1] == " " or not any(sign.isalnum() for sign in name)):
@@ -551,7 +552,7 @@ def kind_of(link, relative):
     """The kind of a link that has none of the shapes WEB and OTHERS. The order is what makes --allow safe. First, everything
     that cannot be seen is taken out of it, and if a place on a disk is left, that is its kind, whatever else it looks like.
     Second, a relative link passes if the whole of it is plain. Third, a link with anything in it that cannot be seen or read
-    has a kind of its own. Only what is left then can be allowed. (A plain way down to a folder home/NAME/ is no place on a disk
+    has a kind of its own. Only what is left then can be allowed. (A plain way down to a folder home/<you>/ is no place on a disk
     of its own, so it can be allowed too.)"""
     plain = fully_read(link)
     if plain is None:

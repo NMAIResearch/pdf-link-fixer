@@ -767,6 +767,9 @@ class Check(Folder):
         for uri in (b"docs/~someone", b"home/someone/A.md", b"my docs/home/some one/A.md", b"A.md?/srv"):
             with self.subTest(uri=uri):
                 self.assertIn(tool.local_kind(uri), tool.ALLOWABLE)
+        for uri in (b"home/someone/c|/A.md", b"x/home/c |/A.md", b"c|home/someone/A.md", b"x/home/someone/%EF%BD%83|/A.md", b"home/someone/A?u=file:/srv"):
+            with self.subTest(uri=uri):                                   # a folder called home excuses nothing else
+                self.assertIn(tool.local_kind(uri), tool.PLACES)
 
     def test_a_link_is_allowed_exactly_as_it_stands(self):
         for value in (b" zotero://select/1", b"zotero://select/1 ", b"zotero://select/1#", b"Zotero://select/1", b"zotero:%2F/select/1"):

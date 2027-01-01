@@ -185,7 +185,7 @@ fails.
   `mailto:a@example.org?subject=/home/<you>/` pass. If the PDF sets a web address as its base, its relative links are web
   addresses, whatever they hold.
 - It judges a link by its shape, not by what it does, so it fails harmless links too: most of them until you allow them,
-  but `//example.org/page` and a link into a folder such as `/home/name/` in another program's address always. Write the
+  but `//example.org/page` and a link into a folder such as `/home/<you>/` in another program's address always. Write the
   first with `https:`. An address for another program can name a folder of yours that the tool does not know as one: look
   before you allow it. Under a base that is no web address, the base, the link and both together each have to be allowed.
 - Names in a relative link may use the letters and digits of every script, dashes and quotation marks. Other signs that are
