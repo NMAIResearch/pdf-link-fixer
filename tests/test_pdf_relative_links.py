@@ -771,6 +771,14 @@ class Check(Folder):
             with self.subTest(uri=uri):                                   # a folder called home excuses nothing else
                 self.assertIn(tool.local_kind(uri), tool.PLACES)
 
+    def test_a_place_on_a_disk_fails_even_if_the_names_look_plain(self):
+        """Two tests guard a relative link, and each of them alone has to stop this."""
+        with mock.patch.object(tool, "plain_relative", return_value=None):
+            for uri in (b"/srv/A.md", b"~/A.md", b"../home/someone/A.md", b"docs/c|/A.md", b"\x00/srv/A.md"):
+                with self.subTest(uri=uri):
+                    self.assertIn(tool.local_kind(uri), (*tool.PLACES, tool.UNCLEAR))
+            self.assertIsNone(tool.local_kind(b"docs/A.md"))
+
     def test_a_link_is_allowed_exactly_as_it_stands(self):
         for value in (b" zotero://select/1", b"zotero://select/1 ", b"zotero://select/1#", b"Zotero://select/1", b"zotero:%2F/select/1"):
             with self.subTest(value=value):

@@ -223,7 +223,7 @@ reports an error for, and is cross-checked by poppler; and a repair that changes
 python3 -m unittest discover -s tests
 ```
 
-117 tests on synthetic PDFs, writing only into temporary folders: 69 for `pdf_relative_links.py`, 48 for `missing_links.py`.
+118 tests on synthetic PDFs, writing only into temporary folders: 70 for `pdf_relative_links.py`, 48 for `missing_links.py`.
 
 ## Changes
 
