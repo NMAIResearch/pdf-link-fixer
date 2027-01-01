@@ -316,6 +316,6 @@
     "https://93.184.216.34/paper.pdf",
     "viewer.html?url=https://example.org/a",
     "page.html?next=/start",
-    "docs/home/overview/index.html"
+    "home/overview/index.html"
   ]
 }
