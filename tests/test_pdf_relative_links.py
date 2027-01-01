@@ -66,8 +66,9 @@ def pdftotext(path):
     return subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True, check=True).stdout
 
 
-def run_check(folder, *names):
-    done = subprocess.run([sys.executable, "-B", str(TOOL), "check", *names], cwd=folder, capture_output=True, text=True, timeout=60)
+def run_check(folder, *names, allow=()):
+    options = [word for address in allow for word in ("--allow", address)]
+    done = subprocess.run([sys.executable, "-B", str(TOOL), "check", *options, *names], cwd=folder, capture_output=True, text=True, timeout=60)
     return done.returncode, json.loads(done.stdout), done.stderr
 
 
@@ -175,16 +176,57 @@ class Rewrite(Folder):
                     tool.fix(src, self.dir / "out.pdf", self.dir / "record.json", count)
                 self.assertFalse((self.dir / "out.pdf").exists())
 
+    def refusal(self, data, count, allowed=frozenset()):
+        src = self.write("in.pdf", data)
+        with self.assertRaises(SystemExit) as caught:
+            tool.fix(src, self.dir / "out.pdf", self.dir / "record.json", count, allowed)
+        self.assertFalse((self.dir / "out.pdf").exists())
+        return str(caught.exception)
+
     def test_a_local_link_that_is_no_plain_file_link_is_refused(self):
-        """A copy that still held it would look repaired."""
-        for uri in (b" file:///home/someone/A.md", b"vscode://file/home/someone/A.md", b"obsidian://open?path=/home/someone/A.md"):
-            with self.subTest(uri=uri):
-                src = self.write("in.pdf", minimal_pdf([b"file:///home/someone/GOOD.md", uri]))
-                for count in (1, 2):
-                    with self.assertRaisesRegex(SystemExit, "cannot be rewritten") as caught:
-                        tool.fix(src, self.dir / "out.pdf", self.dir / "record.json", count)
-                    self.assertNotIn("someone", str(caught.exception))
-                self.assertFalse((self.dir / "out.pdf").exists())
+        """A copy that still held it would look repaired, and the message may show no folder and no name."""
+        for token, kind in ((b"( file:///home/someone/client.md)", "file link"), (b"(file:///home/someone/client.md )", "file link"),
+                            (b"(file:///home/someone/client.md\x01)", "file link"), (b"(file:///home/someone/\tclient.md)", "file link"),
+                            (b"(fi\\tle:///home/someone/client.md)", "file link"), (b"(/home/someone)", "absolute path"),
+                            (b"(C:%5CUsers%5Csomeone%5Cclient.docx)", "drive path"), (b"(..%252Fsomeone%252Fclient.md)", "path with .."),
+                            (b"(vscode://file/home%252Fsomeone%252Fclient.md)", "link of another kind"),
+                            (b"(ms-word:ofe|u|C:%5CUsers%5Csomeone%5Cclient.docx)", "link of another kind"),
+                            (b"(x-app://open/home/someone/)", "link of another kind"), (b"(client://someone)", "link of another kind")):
+            for count in (1, 2):
+                with self.subTest(token=token, count=count):
+                    said = self.refusal(make_pdf([link(b"(file:///home/someone/GOOD.md)"), link(token)]), count)
+                    self.assertTrue(said.startswith(f"page 1, {kind}: this link cannot be rewritten: "), said)
+                    self.assertEqual("--allow" in said, kind in tool.ALLOWABLE)
+                    self.assertNotRegex(said, "someone|client|home/|Users")
+
+    def test_a_space_behind_a_link_to_a_file_that_exists_is_refused_too(self):
+        """Otherwise the link would keep the space and lead nowhere, without a word."""
+        self.write("A.md", b"x")
+        self.assertIn("cannot be rewritten", self.refusal(minimal_pdf([b"file://" + os.fsencode(self.dir) + b"/A.md "]), 1))
+
+    def test_a_link_to_a_folder_elsewhere_is_refused(self):
+        """Its name would stay in the PDF and in the record, and it can be the name of a person."""
+        (self.dir / "someone").mkdir()
+        (self.dir / "paper").mkdir()
+        src = self.dir / "paper/in.pdf"
+        src.write_bytes(minimal_pdf([b"file://" + os.fsencode(self.dir) + b"/someone"]))
+        with self.assertRaisesRegex(SystemExit, "^page 1, file link: the link leads to a folder outside") as caught:
+            tool.fix(src, self.dir / "paper/out.pdf", self.dir / "paper/record.json", 1)
+        self.assertNotIn("someone", str(caught.exception))
+        self.assertEqual([p.name for p in (self.dir / "paper").iterdir()], ["in.pdf"])
+
+    def test_a_named_link_stays_and_the_others_are_rewritten(self):
+        data = minimal_pdf([b"file:///home/someone/A.md", b"zotero://select/items/1", b"../data/B.csv"])
+        self.assertIn("path with ..", self.refusal(data, 1, {b"zotero://select/items/1"}))
+        src = self.write("in.pdf", data)
+        done = subprocess.run([sys.executable, "-B", str(TOOL), "fix", "--allow", "zotero://select/items/1", "--allow", "../data/B.csv", str(src),
+                               str(self.dir / "out.pdf"), str(self.dir / "record.json"), "1"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for named in (b"(zotero://select/items/1)", b"(../data/B.csv)"):
+            self.assertIn(named, (self.dir / "out.pdf").read_bytes())
+        record = (self.dir / "record.json").read_text(encoding="utf-8")
+        self.assertEqual((json.loads(record)["links_rewritten"], json.loads(record)["links_allowed"]), (["A.md"], 2))
+        self.assertNotRegex(record + done.stdout + done.stderr, "zotero|data/B|someone")
 
     def test_refuses_to_overwrite(self):
         src = self.write("in.pdf", minimal_pdf([b"file:///var/home/someone/x/FORECASTS.md"]))
@@ -267,7 +309,7 @@ class Destination(Folder):
     def test_one_path_on_two_computers_is_two_files(self):
         """Otherwise one link would be made of both, and the fix would seem to have worked."""
         for first, second in ((b"file://host1", b"file://host2"), (b"file://host1", b"file://")):
-            with self.subTest(second=second), self.assertRaisesRegex(SystemExit, "^'index.md': .*two different files"):
+            with self.subTest(second=second), self.assertRaisesRegex(SystemExit, "^page 1, file link: .*two different files"):
                 self.fix("paper", [first + b"/share/index.md", second + b"/share/index.md"])
         self.assertEqual(self.fix("paper", [b"file://host1/share/index.md", b"file://HOST1/share/index.md"])[1], ["index.md"] * 2)
 
@@ -305,9 +347,10 @@ class Destination(Folder):
     def test_a_link_with_an_encoded_slash_is_refused(self):
         """Otherwise the folders between encoded slashes would stay in the PDF, and the check would pass."""
         for uri in (b"file:///home%2Fsomeone%2FNOTES.md", b"file://host1/home%2fsomeone%2fNOTES.md", b"file:///%2F%2Fsomeone%2FNOTES.md",
-                    self.uri(self.dir / "paper", b"/docs%2Fsomeone/NOTES.md")):
+                    self.uri(self.dir / "paper", b"/docs%2Fsomeone/NOTES.md"), b"file:///home%255Csomeone%255CNOTES.md",
+                    b"file:///home%5Csomeone%5CNOTES.md", b"file:///home%25252Fsomeone%25252FNOTES.md", b"file:///a%" + b"25" * 12 + b"2Fsomeone"):
             with self.subTest(uri=uri):
-                with self.assertRaisesRegex(SystemExit, "^'NOTES.md': .*encoded slash") as caught:
+                with self.assertRaisesRegex(SystemExit, "^page 1, file link: .*encoded slash") as caught:
                     self.fix("paper", [uri])
                 self.assertNotIn("someone", str(caught.exception))
                 self.assertFalse((self.dir / "paper/out.pdf").exists())
@@ -319,7 +362,7 @@ class Destination(Folder):
         self.make("paper/index.md")
         for first, second in (("ch1/index.md", "ch2/index.md"), ("paper/index.md", "ch1/index.md")):
             with self.subTest(first=first, second=second):
-                with self.assertRaisesRegex(SystemExit, "^'index.md': .*two .*files"):
+                with self.assertRaisesRegex(SystemExit, "^page 1, file link: .*two .*files"):
                     self.fix("paper", [self.uri(self.dir / first), self.uri(self.dir / second)])
                 self.assertEqual(sorted(p.name for p in (self.dir / "paper").iterdir()), ["in.pdf", "index.md"])
         _, names = self.fix("paper", [self.uri(self.dir / "ch1/index.md"), self.uri(self.dir / "ch1/index.md", b"?page=2")])
@@ -347,21 +390,21 @@ class Destination(Folder):
         self.assertEqual(names, ["docs/NOTES.md"])
         self.assert_leads_to(out, [file])
 
-    def test_each_refusal_of_a_link_names_it_and_no_folder_above(self):
-        odd = b"file:///home/someone/xy/NOTES.md#part2"
-        cases = [(link(b"(" + (odd if (len(odd) - len(b"NOTES.md#part2")) % 2 else odd.replace(b"xy", b"x")) + b")"), "'NOTES.md': .*existing fragment"),
-                 (link(b"(file:///home/someone/(b/c)d.md)"), r"'c\)d.md': .*unbalanced"),
-                 (link(b"(file:///home/someone/docs/)"), "'docs': .*ends in a folder"),
-                 (link(b"(file:///home/someone/~draft.md)"), "'~draft.md': a folder or file name that begins with ~ .*home folder"),
-                 (link(b"<" + b"file:///home/someone/A.md".hex().encode("ascii") + b">"), "'A.md': .*cannot be rewritten"),
-                 (link(b"(C:\\\\Users\\\\someone\\\\A.md)"), "'A.md': .*cannot be rewritten"),
-                 (link(b"(/home/someone/A.md?x=/home/someone)"), "'A.md': .*cannot be rewritten")]
+    def test_each_refusal_of_a_link_says_where_it_is_and_shows_nothing_of_it(self):
+        odd = b"file:///home/someone/xy/client.md#part2"
+        cases = [(link(b"(" + (odd if (len(odd) - len(b"client.md#part2")) % 2 else odd.replace(b"xy", b"x")) + b")"), "file link: .*existing fragment"),
+                 (link(b"(file:///home/someone/(b/c)client.md)"), "file link: .*unbalanced"),
+                 (link(b"(file:///home/someone/client/)"), "file link: .*ends in a folder"),
+                 (link(b"(file:///home/someone/~client.md)"), "file link: a folder or file name that begins with ~ .*home folder"),
+                 (link(b"<" + b"file:///home/someone/client.md".hex().encode("ascii") + b">"), "file link: .*cannot be rewritten"),
+                 (link(b"(C:\\\\Users\\\\someone\\\\client.md)"), "drive path: .*cannot be rewritten"),
+                 (link(b"(/home/someone/client.md?x=/home/someone)"), "absolute path: .*cannot be rewritten")]
         for annot, message in cases:
             with self.subTest(annot=annot):
                 src = self.write("in.pdf", make_pdf([link(b"(file:///home/someone/GOOD.md)"), annot]))
-                with self.assertRaisesRegex(SystemExit, "^" + message) as caught:
+                with self.assertRaisesRegex(SystemExit, "^page 1, " + message) as caught:
                     tool.fix(src, self.dir / "out.pdf", self.dir / "record.json", 2)
-                self.assertNotIn("someone", str(caught.exception))
+                self.assertNotRegex(str(caught.exception), "someone|client")
                 self.assertFalse((self.dir / "out.pdf").exists())
 
     def test_a_record_that_cannot_be_written_leaves_no_pdf(self):
@@ -410,16 +453,17 @@ class Check(Folder):
 
     def test_each_local_kind_is_named(self):
         for uri, kind in ((b"file:///tmp/A.md", "file link"), (b"/home/someone/A.md", "absolute path"), (b"~/A.md", "home path"),
-                          (b"../home/someone/A.md", "home path"), (b"C:\\\\Users\\\\A.md", "drive path"),
+                          (b"../A.md", "path with .."), (b"x-app:A.md", "link of another kind"), (b"C:\\\\Users\\\\A.md", "drive path"),
                           (b"\\\\\\\\server\\\\share\\\\A.md", "UNC path")):
             with self.subTest(uri=uri):
                 code, result = self.check_one(make_pdf([link(b"(" + uri + b")")]))
                 self.assertEqual((code, result["status"], result["local_kinds"]), (1, "fail", [kind]))
 
-    def test_redundant_segments_and_backslashes_still_climb_into_home(self):
+    def test_a_relative_link_with_two_dots_fails_in_every_spelling(self):
         for uri, expected in ((b".././home/someone/a.pdf", (1, "fail", 1)), (b"..//home/someone/a.pdf", (1, "fail", 1)),
-                              (b"..\\\\home\\\\someone\\\\a.pdf", (1, "fail", 1)), (b"./../var/home/someone/a.pdf", (1, "fail", 1)),
-                              (b"docs/./home/manual.pdf", (0, "pass", 0)), (b"../docs/a.pdf", (0, "pass", 0))):
+                              (b"..\\\\home\\\\someone\\\\a.pdf", (1, "fail", 1)), (b"./../docs/a.pdf", (1, "fail", 1)), (b"%2e%2E/a.pdf", (1, "fail", 1)),
+                              (b"docs%2F..%2F..%2Fa.pdf", (1, "fail", 1)), (b"..", (1, "fail", 1)), (b"docs/./home/manual.pdf", (0, "pass", 0)),
+                              (b"docs/a..b/..c.pdf", (0, "pass", 0)), (b"a.pdf?up=../x#../y", (0, "pass", 0))):
             with self.subTest(uri=uri):
                 code, result = self.check_one(make_pdf([link(b"(" + uri + b")")]))
                 self.assertEqual((code, result["status"], result["local_targets"]), expected)
@@ -453,7 +497,7 @@ class Check(Folder):
             with self.subTest(stdout=stdout):
                 fake = subprocess.CompletedProcess(["pdfinfo"], 0, stdout=stdout, stderr=b"")
                 with mock.patch.object(tool.subprocess, "run", return_value=fake):
-                    self.assertEqual(tool.second_reader(minimal_pdf([b"https://example.org/"])), urls)
+                    self.assertEqual(tool.second_reader(minimal_pdf([b"https://example.org/"])), [(1, url) for url in urls])
 
     def test_cross_reference_subsections_may_not_overlap(self):
         good = make_pdf([link(b"(https://example.org/)")])
@@ -536,7 +580,7 @@ class Check(Folder):
         result = json.loads(done.stdout)["results"][0]
         self.assertEqual((done.returncode, result["status"], result["unsupported"]),
                          (1, "incomplete", ["the independent link reader (pdfinfo, from poppler) could not run"]))
-        with mock.patch.object(tool, "second_reader", return_value=[b"file:///tmp/A.pdf"]):
+        with mock.patch.object(tool, "second_reader", return_value=[(1, b"file:///tmp/A.pdf")]):
             found = tool.analyse(minimal_pdf([b"https://example.org/"]))
         self.assertEqual(found["unsupported"], {"the two link readers disagree"})
 
@@ -575,17 +619,13 @@ class Check(Folder):
                                str(self.dir / "record.json"), "1"], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stderr.strip()), (2, "pdf_relative_links.py: unexpected error (FileNotFoundError)"))
 
-    def test_the_two_forms_that_used_to_pass_fail(self):
-        for uri, kind in ((b" file:///home/someone/A.md", "file link"), (b"vscode://file/home/someone/A.md", "absolute path")):
-            with self.subTest(uri=uri):
-                code, result = self.check_one(make_pdf([link(b"(" + uri + b")")]))
-                self.assertEqual((code, result["status"], result["local_kinds"]), (1, "fail", [kind]))
-
     def test_a_target_is_read_as_a_browser_reads_it(self):
         """Spaces and control characters around an address, and tabs and line breaks in it, do not count for a browser."""
         for uri, kind in ((b" file:///home/someone/A.md", "file link"), (b"file:///home/someone/A.md ", "file link"),
                           (b"\\t\\001 FILE:///tmp/A.md", "file link"), (b"fi\\tle:///tmp/A.md", "file link"), (b" /home/someone/A.md", "absolute path"),
-                          (b"\\037~/A.md", "home path"), (b" C:/Users/someone/A.md", "drive path"), (b" vscode://file/home/someone/A.md", "absolute path")):
+                          (b"\\037~/A.md", "home path"), (b" C:/Users/someone/A.md", "drive path"),
+                          (b" vscode://file/home/someone/A.md", "link of another kind"), (b"\\177/tmp/A.md", "link of another kind"),
+                          (b"\\376\\377\\000/\\000t\\000m\\000p\\000/\\000A", "link of another kind")):
             with self.subTest(uri=uri):
                 found = tool.analyse(make_pdf([link(b"(" + uri + b")")]))
                 self.assertEqual((found["local"], found["unsupported"]), ([kind], set()))
@@ -596,31 +636,11 @@ class Check(Folder):
         code, result = self.check_one(make_pdf([link(b"(A.md)")], catalogue_extra=b" /URI << /Base ( file:///tmp/) >>"))
         self.assertEqual((code, result["status"], result["local_targets"]), (1, "fail", 2))
 
-    def test_an_address_for_another_program_is_judged_by_what_it_carries(self):
-        """Not by the name of its scheme: x-new-editor does not exist."""
-        for uri, kind in ((b"vscode://file/home/someone/A.md", "absolute path"), (b"cursor://file/srv/work/A.md:5:10", "absolute path"),
-                          (b"vscode://file/c:/work/A.md", "drive path"), (b"obsidian://open?path=%2Fhome%2Fsomeone%2Fvault%2Fnote", "absolute path"),
-                          (b"idea://open?file=/srv/work/A.java&line=3", "absolute path"), (b"txmt://open?url=file:///home/someone/A.md", "file link"),
-                          (b"txmt://open?url=file%3A%2F%2F%2Fhome%2Fsomeone", "file link"), (b"view-source:file:///tmp/A.html", "file link"),
-                          (b"ms-word:ofe|u|C:/work/A.docx", "drive path"), (b"skim:///srv/A.pdf#page=2", "absolute path"),
-                          (b"x-new-editor:/srv/work/A.md", "absolute path"), (b"x-new-editor:~/A.md", "home path"),
-                          (b"x-new-editor://open/home/someone/A.md", "home path"), (b"x-new-editor://open/D:/work/A.md", "drive path"),
-                          (b"x-new-editor://open/~/A.md", "home path"), (b"x-new-editor:open?/srv/A.md", "absolute path"),
-                          (b"X-NEW-EDITOR://LocalHost/srv/A.md", "absolute path"), (b"x-new-editor://a.name/open?file=/srv/A.md", "absolute path"),
-                          (b"x-new-editor:open?at=\\\\\\\\server\\\\share", "UNC path"),
-                          (b"x-new-editor://go?next=obsidian%3A%2F%2Fopen%3Fpath%3D%252Fhome%252Fsomeone", "absolute path")):
-            with self.subTest(uri=uri):
-                found = tool.analyse(make_pdf([link(b"(" + uri + b")")]))
-                self.assertEqual((found["local"], found["unsupported"]), ([kind], set()))
-
-    def test_addresses_that_carry_no_path_of_this_computer_pass(self):
+    def test_the_kinds_of_link_that_pass(self):
         uris = [b"https://example.org/home/someone/A.md", b"https://example.org/?file=/home/someone/A.md", b"HTTP://example.org/Users/someone#/home/someone",
-                b"mailto:someone@example.org", b"mailto:~someone/list@example.org?subject=/home/someone", b"tel:+3612345678", b"doi:10.1000/home/someone",
-                b"urn:isbn:9780306406157", b"ftp://ftp.example.org/home/someone/A.md", b"sftp://me@files.example.org:22/home/someone/A.md",
-                b"zotero://select/library/items/ABCD1234", b"steam://run/123", b"slack://channel?team=T1&id=C2", b"obsidian://open?vault=notes&file=docs/A",
-                b"vscode://settings/editor.wordWrap", b"vscode://vscode.git/clone?url=https%3A%2F%2Fexample.org%2Fhome%2Fsomeone", b"spotify:track:1",
-                b"about:blank", b"data:image/jpeg;base64,/9j/4AAQSkZJRg==", b"view-source:http://localhost/home/someone", b"x-new-editor://file/",
-                b"x-new-editor:", b"x-new-app://start/home", b"x-new-app://start/home/", b"x-new-app://start/?next=/"]
+                b"mailto:someone@example.org", b"mailto:~someone/list@example.org?subject=/home/someone", b"tel:+3612345678;isub=/1", b"DOI:10.1000/home/~a#/b",
+                b"urn:oasis:names:tc:file:schema", b"ftp://archive/home/someone/A.md", b"ftp://[2001:db8::1]/~a", b"swh:1:cnt:94a9;path=/src/main.c",
+                b"", b"#part", b"A.md", b"docs/A%20b.md#part", b"./docs//A.md?x=/home/someone", b"100%25.md", b"A.md?at=10:30", b"A.md?/../b#/../c"]
         for uri in uris:
             with self.subTest(uri=uri):
                 self.assertIsNone(tool.local_kind(uri))
@@ -628,9 +648,59 @@ class Check(Folder):
         code, report, _ = run_check(self.dir, "ok.pdf")
         self.assertEqual((code, report["status"], report["results"][0]["uri_targets"], report["results"][0]["local_targets"]), (0, "pass", len(uris), 0))
 
+    def test_every_other_kind_fails_until_it_is_named(self):
+        """Whatever the kind is called and whatever it carries: x-new-app does not exist."""
+        uris = ["zotero://select/library/items/ABCD1234", "x-new-app:", "../shared/A.md", "https:///home/someone/A.md", "sftp://me@example.org/A.md", "data:,x"]
+        self.write("c.pdf", minimal_pdf([u.encode() for u in uris] + [b"https://example.org/"]))
+        for allow, left in (((), 6), (uris[:1], 5), (uris[1:], 1), (uris, 0), (["zotero://select", "zotero:"], 6)):
+            with self.subTest(allow=allow):
+                code, report, said = run_check(self.dir, "c.pdf", allow=allow)
+                result = report["results"][0]
+                self.assertEqual((code, result["local_targets"], result.get("links_allowed")), (1 if left else 0, left, 6 - left if allow else None))
+                self.assertEqual(result["local_kinds"], sorted({tool.local_kind(u.encode()) for u in uris if u not in allow}))
+                self.assertEqual((result["unsupported"], said), ([], ""))
+                self.assertNotIn("zotero", json.dumps(report))
+
+    def test_a_path_on_this_computer_cannot_be_allowed(self):
+        for uri in ("file:///tmp/A.md", "/home/someone/A.md", "~/A.md", "C:/A.md", "//server/share/A.md"):
+            with self.subTest(uri=uri):
+                self.write("c.pdf", minimal_pdf([uri.encode()]))
+                code, report, _ = run_check(self.dir, "c.pdf", allow=[uri])
+                self.assertEqual((code, report["results"][0]["local_targets"], report["results"][0]["links_allowed"]), (1, 1, 0))
+
+    def test_an_option_without_its_file_is_wrong_use(self):
+        for words in (["check", "--allow"], ["check", "--allow", "a.pdf"], ["check"], ["fix", "--allow", "x:", "a", "b", "c"], []):
+            with self.subTest(words=words), self.assertRaises(SystemExit) as caught:
+                tool.main(words)
+            self.assertEqual(caught.exception.code, tool.__doc__)
+
+    def test_escapes_are_read_to_the_end(self):
+        for uri, kind in ((b"%2Fhome%2Fsomeone%2FA.md", "absolute path"), (b"%25252Fhome", "absolute path"), (b"%7E/A.md", "home path"),
+                          (b"C%3A/A.md", "drive path"), (b"file%3A///tmp/A.md", "file link"), (b"%5C%5Cserver%5CA.md", "UNC path"),
+                          (b"%20/home/someone/A.md", "absolute path"), (b"x-app%3A//open", "link of another kind"),
+                          (b"a" + b"%25" * 3 + b"2F..%2Fb", "path with .."), (b"%" + b"25" * 20 + b"2Fhome", "link of another kind")):
+            with self.subTest(uri=uri):
+                self.assertEqual(tool.local_kind(uri), kind)
+
+    def test_the_links_of_a_reading(self):
+        """Links that hide a place on a computer, and harmless ones, each as a PDF."""
+        cases = json.loads((Path(__file__).parent / "link_cases.json").read_text(encoding="utf-8"))
+        for name, fails in (("local", 1), ("named", 1), ("pass", 0)):
+            for case in cases[name]:
+                value, base = (case["link"], case["base"]) if isinstance(case, dict) else (case, None)
+                with self.subTest(link=value, base=base):
+                    value = value.encode("latin-1")
+                    extra = b" /URI << /Base <" + base.encode("latin-1").hex().encode() + b"> >>" if base else b""
+                    data = make_pdf([link(b"<" + value.hex().encode() + b">")], catalogue_extra=extra)
+                    found = tool.analyse(data)
+                    self.assertEqual((bool(found["local"]), found["unsupported"]), (bool(fails), set()))
+                    if name == "named":
+                        found = tool.analyse(data, {value})
+                        self.assertEqual((found["local"], found["allowed"], found["unsupported"]), ([], 1, set()))
+
     def test_strange_targets_do_not_take_long(self):
         for value in (b"a:" * 200000, b"a:" + b"%25" * 200000, b"a:" + b"?/" * 200000, b"a://b" + b"/home" * 100000, b" " * 400000 + b"x",
-                      b"a:" + b"//" * 200000, b"a:" + b"=a:" * 100000):
+                      b"a:" + b"//" * 200000, b"a" + b"%25" * 200000, b"a%" + b"25" * 200000, b"a/" * 200000 + b"..", b"\\" * 400000):
             with self.subTest(value=value[:12]):
                 start = time.monotonic()
                 tool.local_kind(value)
