@@ -16,21 +16,30 @@ and, when it fails, fix; a publication gate can run check on every shipped PDF. 
       dictionary gives the document's base, and a /URI dictionary anywhere else cannot be read. An /S or /Type given by an
       indirect reference is resolved. A second reader, poppler's `pdfinfo -url`, lists the link annotations' targets as a
       conforming reader resolves them.
-      A PDF fails when a link is not of a kind known to lead to no place on a computer, or when an action can open another
-      file or resource (Launch, GoToR, GoToE, ImportData, SubmitForm, Thread, Sound, Movie, Rendition). These kinds pass: an
-      http, https or ftp address that names a computer; mailto, tel, doi, urn and swh addresses; and a relative link without
-      .. and without ~ at its start, a place in the PDF itself (#...) among them. Under a document base, a relative link is
-      judged by the base. Every other link counts as local: a file link, a drive, UNC, absolute or home path (~), a path
-      with .., and a link of another kind, whatever program it is for. Before that, spaces and control characters around a
-      link, and tabs and line breaks in it, are dropped, as browsers do; and the %-escapes of a path are read until none is
-      left (a path that needs more than nine rounds fails). Nothing is said about what stands in an address of a kind that
-      passes, or behind the ? or # of a relative link. --allow LINK lets one link pass that you have looked at, written as
-      it stands in the PDF, if it is a path with .. or a link of another kind; the other kinds cannot be allowed.
+      A PDF fails when a link does not as a whole have a shape that leads to no place on a computer, or when an action can open
+      another file or resource (Launch, GoToR, GoToE, ImportData, SubmitForm, Thread, Sound, Movie, Rendition). These shapes
+      pass, with spaces and control characters around them dropped for all but the last, as browsers do:
+      - http, https and ftp addresses whose computer has a name with a dot that is not kept for this computer or a local network
+        (localhost, .local, .internal, .lan and the like); an address with a bare name or with numbers for a name fails;
+      - mailto:NAME@COMPUTER, tel:NUMBER, doi:10.NUMBER/..., urn:NAME:... and swh:1:KIND:HASH, each in its own basic form;
+      - a relative link: a way down from the PDF's folder by names that hold a letter or digit and no sign that cannot be seen,
+        its %-escapes read until none is left. Behind its ? or # there may be no backslash, no path that begins with a slash and
+        no .. as a name. A link with a folder home/NAME/ or Users/NAME/ in it fails too. Under a document base that is a web
+        address, every relative link is a web address.
+      What stands behind the computer's name, or behind the address, number or name that makes the other kinds, is not read.
+      Every other link counts as local, and its kind is found in this order. First everything that cannot be seen, and every
+      space, is taken out; if what is left is a place on a disk, or holds one (a plain way down to home/NAME/ does not), that is
+      the kind: file link, drive path, UNC path, absolute path (also //NAME/...) or home path (~, ../home/NAME, /home/NAME/ or
+      /Users/NAME/, also in an address for another program). Then, a link that holds a sign that cannot be seen or is not UTF-8,
+      or whose escapes need more than nine rounds, is a link that cannot be read. The rest is a path with .. or a link of another kind. Only these two can be allowed:
+      --allow LINK lets one link pass that you have looked at, written exactly as it stands in the PDF. An address for another
+      program can still name a folder that the tool does not know as one (x-app://open/srv/NAME/...): look before you allow it.
       A PDF is incomplete, which also fails, when it holds anything the validator does not accept, when the second reader
       cannot run or writes anything to stderr (poppler reports syntax errors there, such as a page it cannot read, while
       still exiting 0), or when the second reader finds more local targets than the first. Prints one JSON report that names
       each PDF as given on the command line and reports reasons and kinds only in the fixed words of VOCABULARY; with
-      --allow it also gives the number of links allowed. Exit 0 only when every PDF passes.
+      --allow it also gives the number of links allowed. For a PDF that fails because of its links, one line on stderr gives
+      the page and the kind of each. Exit 0 only when every PDF passes.
 
   fix [--allow LINK ...] IN.pdf OUT.pdf RECORD.json EXPECTED_COUNT
       Rewrites each file:// target held in a direct literal string with no escapes but \\( and \\) as a relative reference of
@@ -41,10 +50,12 @@ and, when it fails, fix; a publication gate can run check on every shipped PDF. 
       if the link has none; a link that already has a fragment and odd padding is refused. No object moves, so the
       cross-reference table stays valid. Refuses to overwrite OUT.pdf or RECORD.json; refuses an incomplete PDF, a
       file-opening action, a PDF that sets a document base, every other link that check would fail, a file:// link with a
-      space at an end or a control character, one that leads to a folder outside the PDF's, and links to two different files
-      that would become the same link; and fails unless exactly EXPECTED_COUNT links are rewritten, every replacement keeps
+      space at an end or a control character, one that leads to a folder outside the PDF's, one whose file is not here, or is
+      on another computer, and has a name without an ending such as .md (it could be a folder's name), and links to two
+      different files that would become the same link; and fails unless exactly EXPECTED_COUNT links are rewritten, every replacement keeps
       its length and its parentheses balanced, no byte outside the rewritten strings changes and the result checks clean. A
-      refusal of one link gives its page and its kind, and nothing of the link itself.
+      refusal of one link gives its page (or that it is a bookmark, or stands outside the pages) and its kind, and nothing of
+      the link itself.
 
   vocabulary
       Prints the fixed words that check may report (VOCABULARY), as JSON.
@@ -52,13 +63,15 @@ and, when it fails, fix; a publication gate can run check on every shipped PDF. 
 The report names PDFs as the caller gave them; the rewrite record names them by file name and lists the kept part of each
 link. Review both before sharing them. An unexpected error prints only its class, never its message or a path, and exits 2.
 Limits: PDFs with object or cross-reference streams, encryption, incremental updates or indirect stream lengths are
-reported incomplete; JavaScript is not inspected."""
+reported incomplete; JavaScript and embedded files are not inspected."""
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 from urllib.parse import unquote_to_bytes
 
@@ -74,9 +87,34 @@ MAX_DEPTH = 100
 MAX_CHAIN = 8
 AROUND = bytes(range(0x21))                                               # what a browser drops around an address
 CONTROL = re.compile(rb"[\x00-\x1f\x7f]")
-NAMED = re.compile(rb"[^/\\]*:|\\\\")                                       # begins with a kind, a drive or a computer's name
-SAFE = re.compile(rb"(?i)(?:https?|ftp)://[^/\\?#]|(?:doi|mailto|swh|tel|urn):")    # the kinds of link that lead to no file here
 MAX_ESCAPED = 10
+# A link passes only if the whole of it has one of these shapes, or is a plain relative link. A web address needs a name with a
+# dot whose last part is not kept for this computer or the local network (RFC 6761; RFC 6762 and its appendix G; RFC 8375).
+# What stands behind that name, or behind the address, number or name that makes the other kinds, is not read.
+HERE = rb"(?:localhost|localdomain|local|internal|intranet|private|corp|home|lan|(?<=home\.)arpa)"
+WEB = re.compile(rb"(?is)(?:https?|ftp)://(?:[a-z0-9_-]{1,63}\.)+(?!" + HERE + rb"\.?(?:[:/?#]|\Z))(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})"
+                 rb"\.?(?::[0-9]{1,5})?(?:[/?#].*)?")
+MAIL = rb"[!#-'*+\-.0-9=?A-Z^_`{|}~]+@[a-z0-9_-]+(?:\.[a-z0-9_-]+)+"
+OTHERS = re.compile(rb"(?is)mailto:" + MAIL + rb"(?:," + MAIL + rb")*(?:\?.*)?"
+                    rb"|doi:10\.[0-9]{4,9}(?:\.[0-9]+)*/[!-~]+"
+                    rb"|urn:[a-z0-9][a-z0-9-]{0,30}[a-z0-9]:[!-.0-\[\]-~][!-~]*"
+                    rb"|swh:1:(?:cnt|dir|rel|rev|snp):[0-9a-f]{40}(?:;[!-~]*)?"
+                    rb"|tel:\+?[0-9*#(][0-9*#(). -]*(?:;[!-~]*)?")
+NAMED = re.compile(rb"[^/\\?#]*:|\\\\")                                     # begins with a kind, a drive or a computer's name
+# Signs that Unicode counts as letters or marks though nothing is seen of them (Default_Ignorable_Code_Point)
+UNSEEN = frozenset(map(chr, (0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0, 0x180F, *range(0x180B, 0x180E), *range(0xFE00, 0xFE10),
+                             *range(0xE0100, 0xE01F0))))
+MARKS = ("Mc", "Me", "Mn", "Pd", "Pf", "Pi")                              # marks on letters, dashes and quotation marks
+# How a place on a disk begins, in the order of its kinds; and the same inside another program's address or behind a ? or #
+BEGINS = re.compile(r"(?i)(file:)|([a-z][:|])|(\\\\)|(~)|([/\\])")
+INSIDE = re.compile(r"(?i)(?<![a-z0-9+.-])(file:)[/\\]|(?<![a-z0-9+.-])([a-z][:|])[/\\]|(\\\\)"
+                    r"|((?<![\w.%~-])~[\w.-]*[/\\]|[/\\](?:home|users)[/\\]+[^/\\?#&]+[/\\])")
+PLACES = ("file link", "drive path", "UNC path", "home path", "absolute path")
+PROGRAM = re.compile(r"[^/\\?#:]*:")
+COMPUTER = re.compile(r"(?i)//(?:(\[[0-9a-f:.]+\]|[0-9]+(?:\.[0-9]+){3})|((?:[a-z0-9_-]+\.)*[a-z][a-z0-9_-]+)\.?)(?::[0-9]*)?(?=[/\\?#]|\Z)")
+A_HOME = re.compile(r"(?i)(?:^|[/\\])(?:home|users)[/\\]+[^/\\]")
+INTO_A_HOME = re.compile(r"(?i)(?<![\w.~-])(?:home|users)/+[^/]+/")
+A_PATH_BEHIND = re.compile(r"\\|[^\w.)\]-]/|[^\w./]\.\.(?:/|\Z)")           # in the part from the ? or # on
 FILE_ACTIONS = ("GoToE", "GoToR", "ImportData", "Launch", "Movie", "Rendition", "Sound", "SubmitForm", "Thread")
 STREAM_TYPES = ("ObjStm", "XRef")
 READER_TYPES = ("Annotation", "Widget")
@@ -89,7 +127,8 @@ UNSUPPORTED = (
     "the file could not be read", "the independent link reader (pdfinfo, from poppler) could not run",
     "the two link readers disagree", "the independent link reader reported an error")
 ALLOWABLE = ("link of another kind", "path with ..")                      # what --allow can sign off
-LOCAL_KINDS = ("absolute path", "drive path", "file link", "home path", *ALLOWABLE, "UNC path")
+UNCLEAR = "link that cannot be read"
+LOCAL_KINDS = ("absolute path", "drive path", "file link", "home path", *ALLOWABLE, UNCLEAR, "UNC path")
 VOCABULARY = {"unsupported": UNSUPPORTED, "local_kinds": LOCAL_KINDS, "file_opening_actions": FILE_ACTIONS}
 
 
@@ -419,42 +458,166 @@ def walk(item, objects, found, catalogue=False, depth=0):
             walk(sub, objects, found, depth=depth + 1)
 
 
+def fully_read(part):
+    """A part of a link with its %-escapes read until none is left, or None if that takes more than nine rounds."""
+    for _ in range(MAX_ESCAPED):
+        plain = unquote_to_bytes(part)
+        if plain == part:
+            return part
+        part = plain
+    return None
+
+
+def seen(sign):
+    """Whether a sign is a printable ASCII one, a letter or digit of any script, a mark on one, a dash or a quotation mark."""
+    return " " <= sign <= "~" or sign not in UNSEEN and (sign.isalnum() or unicodedata.category(sign) in MARKS)
+
+
+def plain_relative(link):
+    """None if the whole of a relative link, its escapes read, is a way down from the PDF's folder by names that can be seen;
+    otherwise False, or True if all that speaks against it is a folder below that looks like somebody's home folder."""
+    cut = re.search(rb"[?#]|\Z", link).start()
+    path, behind = (fully_read(part).decode("utf-8") for part in (link[:cut], link[cut:]))
+    if "\\" in path or A_PATH_BEHIND.search(behind):
+        return False
+    bare, behind = (unicodedata.normalize("NFKC", part) for part in (path, behind))
+    if re.match(r"[/~]|[^/]*:", bare):
+        return False
+    for name in path.split("/"):
+        if name not in ("", ".") and (name[0] in " ~" or name[-1] == " " or not any(sign.isalnum() for sign in name)):
+            return False
+    if INTO_A_HOME.search(behind) or re.search(r"[?#=&:]", bare) and INSIDE.search(bare):
+        return False
+    return True if INTO_A_HOME.search(bare) else None
+
+
+def on_a_disk(text):
+    """The kind of place on a disk that a cleaned link is or holds, one of PLACES, or None. What stands behind the name of a
+    program (view-source:file:///...) is looked at like the link itself; a web address on another computer is not."""
+    i = 0
+    while True:
+        found = BEGINS.match(text, i)
+        if found:
+            return PLACES[found.lastindex - 1]
+        program = PROGRAM.match(text, i)
+        if not program:
+            break
+        i = program.end()
+        if text[i:i + 1] in ("/", "\\") and re.search(r"(?i)(?<![a-z0-9+.-])[a-z]:\Z", program[0]):
+            return "drive path"
+        if text.startswith("//", i):
+            if program[0].lower() in ("http:", "https:", "ftp:"):
+                if not BEGINS.match(text, i + 2) and on_another_computer(text, i):
+                    return None
+                i += 2
+            else:
+                i = re.compile(r"/+").match(text, i).end()
+    found = INSIDE.search(text)
+    if found:
+        return PLACES[found.lastindex - 1]
+    path = re.split(r"[?#]", text, maxsplit=1)[0]
+    return "home path" if ".." in re.split(r"[/\\]", path) and A_HOME.search(path) else None
+
+
+def on_another_computer(text, i):
+    """Whether a web address whose // is at i names a computer that is not this one."""
+    found = COMPUTER.match(text, i)
+    if not found:
+        return False
+    if found[2]:
+        return not re.search(r"(?i)(?:^|\.)localhost$|(?:^|\.)localdomain$", found[2])
+    try:
+        number = ipaddress.ip_address(found[1].strip("[]"))
+    except ValueError:
+        return False
+    return not (number.is_loopback or number.is_unspecified or number.is_link_local)
+
+
 def local_kind(value, base=None):
     """None for a link known to lead to no place outside the PDF's folder on this computer, otherwise its kind, one of
-    LOCAL_KINDS. A relative link under a document base is judged by the base."""
-    value = re.sub(rb"[\t\n\r]", b"", value).strip(AROUND)
-    if SAFE.match(value):
+    LOCAL_KINDS. Under a document base that is a web address, a relative link is a web address; under any other base it fails
+    when it would fail alone or when the base does."""
+    link = value.strip(AROUND)
+    if WEB.fullmatch(link) or OTHERS.fullmatch(link):
         return None
-    path = re.split(rb"[?#]", value, maxsplit=1)[0]
-    if base is not None and not NAMED.match(path):
-        return local_kind(base)
-    for _ in range(MAX_ESCAPED):                                          # as written, then with its %-escapes read, and again
-        if path[:5].lower() == b"file:":
-            return "file link"
-        if path[1:2] == b":" and path[:1].isalpha():
-            return "drive path"
-        if path.startswith(b"\\\\"):
-            return "UNC path"
-        if NAMED.match(path) or CONTROL.search(path):
-            return "link of another kind"
-        if path.startswith((b"/", b"\\")):
-            return "absolute path"
-        segments = [segment for segment in re.split(rb"[/\\]", path) if segment not in (b"", b".")]
-        if segments and segments[0].startswith(b"~"):
-            return "home path"
-        if b".." in segments:
-            return "path with .."
-        plain = unquote_to_bytes(path).strip(AROUND)
-        if plain == path:
-            return None
-        path = plain
-    return "link of another kind"
+    relative = not NAMED.match(link)
+    if relative and base is not None and WEB.fullmatch(base.strip(AROUND)):
+        return None
+    kind = kind_of(value.strip(b" "), relative)
+    return local_kind(base) or kind if relative and base is not None and (kind is None or kind in ALLOWABLE) else kind
+
+
+def kind_of(link, relative):
+    """The kind of a link that has none of the shapes WEB and OTHERS. The order is what makes --allow safe. First, everything
+    that cannot be seen is taken out of it, and if a place on a disk is left, that is its kind, whatever else it looks like.
+    Second, a relative link passes if the whole of it is plain. Third, a link with anything in it that cannot be seen or read
+    has a kind of its own. Only what is left then can be allowed. (A plain way down to a folder home/NAME/ is no place on a disk
+    of its own, so it can be allowed too.)"""
+    plain = fully_read(link)
+    if plain is None:
+        return UNCLEAR
+    text = plain.decode("utf-8", "replace")
+    clear = all(map(seen, text))
+    place = on_a_disk("".join(sign for sign in unicodedata.normalize("NFKC", text) if sign != " " and seen(sign)))
+    homelike = plain_relative(link) if clear and relative else False
+    if place and not homelike:
+        return place
+    if homelike is None:
+        return None
+    if not clear:
+        return UNCLEAR
+    path = re.split(r"[?#]", text, maxsplit=1)[0]
+    return "path with .." if relative and ".." in re.split(r"[/\\]", path) else "link of another kind"
 
 
 def not_allowed(value, base, allowed):
     """The kind of a link that fails a PDF, or None: a link of a kind in ALLOWABLE passes once the caller has named it."""
     kind = local_kind(value, base)
-    return None if kind in ALLOWABLE and value.strip(AROUND) in allowed else kind
+    return None if kind in ALLOWABLE and value in allowed else kind
+
+
+def places_of_links(objects, trailer):
+    """Where the links held in each object stand, for a message: the first page that leads to the object, or a bookmark."""
+    where, done = {}, set()
+
+    def mark(item, place):
+        waiting = [item]
+        while waiting:
+            kind, value = waiting.pop()
+            if kind == "ref":
+                if value in objects and value not in where:
+                    where[value] = place
+                    waiting.append(objects[value])
+            elif kind == "array":
+                waiting += value
+            elif kind == "dict":
+                waiting += [sub for key, sub in value if key not in ("D", "Dest", "P", "Parent")]
+
+    def entry(item, key):
+        target = resolve(item, objects) if item is not None else None
+        return dict(target[1]).get(key) if target and target[0] == "dict" else None
+
+    root, number, waiting = dict(trailer[1]).get("Root"), 0, []
+    waiting.append(entry(root, "Pages"))
+    while waiting:
+        node = waiting.pop()
+        if node is None or node[0] == "ref" and node[1] in done:
+            continue
+        done.add(node[1] if node[0] == "ref" else id(node))
+        kids = entry(node, "Kids")
+        kids = resolve(kids, objects) if kids is not None else None
+        if kids and kids[0] == "array":
+            waiting += reversed(kids[1])
+            continue
+        number += 1
+        if node[0] == "ref":
+            where[node[1]] = f"page {number}"
+        for key in ("Annots", "AA"):
+            if entry(node, key) is not None:
+                mark(entry(node, key), f"page {number}")
+    if entry(root, "Outlines") is not None:
+        mark(entry(root, "Outlines"), "a bookmark")
+    return where
 
 
 def second_reader(data):
@@ -485,13 +648,17 @@ def second_reader(data):
 
 def analyse(data, allowed=frozenset()):
     """Link targets, file-opening actions, the document base and unreadable structures of one PDF's bytes."""
-    found = {"targets": [], "actions": set(), "unsupported": set(), "base": None, "local": [], "allowed": 0, "pages": {}}
+    found = {"targets": [], "actions": set(), "unsupported": set(), "base": None, "local": [], "allowed": 0}
     try:
         objects, trailer = read_pdf(data)
         root = dict(trailer[1]).get("Root")
         catalogue_key = root[1] if root is not None and root[0] == "ref" else None
+        where = places_of_links(objects, trailer)
         for key, item in objects.items():
+            before = len(found["targets"])
             walk(item, objects, found, catalogue=key == catalogue_key)
+            for target in found["targets"][before:]:
+                target["place"] = where.get(key, "outside the pages")
     except Unreadable as error:
         found["unsupported"].add(str(error))
     except RecursionError:
@@ -500,8 +667,10 @@ def analyse(data, allowed=frozenset()):
         return found
     base = found["base"]
     bases = [None if t["value"] == base else base for t in found["targets"]]
-    found["local"] = [k for k in (not_allowed(t["value"], b, allowed) for t, b in zip(found["targets"], bases)) if k]
-    found["allowed"] = sum(1 for t, b in zip(found["targets"], bases) if local_kind(t["value"], b)) - len(found["local"])
+    for target, its_base in zip(found["targets"], bases):
+        target["kind"] = not_allowed(target["value"], its_base, allowed)
+        found["allowed"] += not target["kind"] and local_kind(target["value"], its_base) is not None
+    found["local"] = [t["kind"] for t in found["targets"] if t["kind"]]
     try:
         rows = second_reader(data)
     except Unreadable as error:
@@ -511,8 +680,6 @@ def analyse(data, allowed=frozenset()):
         found["unsupported"].add("the independent link reader (pdfinfo, from poppler) could not run")
     elif sum(1 for _, url in rows if not_allowed(url, None, allowed)) > len(found["local"]):
         found["unsupported"].add("the two link readers disagree")
-    for page, url in rows or ():
-        found["pages"].setdefault(url, page)
     return found
 
 
@@ -530,6 +697,11 @@ def check(paths, allowed=frozenset()):
         report.append({"pdf": str(path), "status": status, "uri_targets": len(found["targets"]), "local_targets": len(kinds),
                        "local_kinds": sorted(set(kinds)), "file_opening_actions": sorted(found["actions"]),
                        "unsupported": sorted(found["unsupported"]), **({"links_allowed": found["allowed"]} if allowed else {})})
+        if status == "fail" and kinds:
+            failing = [t for t in found["targets"] if t["kind"]]
+            print(f"{path}: " + "; ".join(dict.fromkeys(f"{t['place']}, {t['kind']}" for t in failing)) + ". pdfinfo -url shows the links of the pages."
+                  + (" A path with .. or a link of another kind can be allowed once you have looked at it (--allow)."
+                     if any(t["kind"] in ALLOWABLE for t in failing) else ""), file=sys.stderr)
     status = "pass" if all(r["status"] == "pass" for r in report) else "fail"
     print(json.dumps({"check": "pdf link targets", "status": status, "results": report}, indent=1))
     return 0 if status == "pass" else 1
@@ -540,20 +712,9 @@ def unescaped(raw):
     return re.sub(rb"\\([()])", rb"\1", raw)
 
 
-def label(target, found):
+def label(target):
     """Where a link stands and what kind it is, for a message that shows nothing of the link itself."""
-    page = found["pages"].get(target["value"])
-    return (f"page {page}, " if page else "") + local_kind(target["value"])
-
-
-def fully_read(part):
-    """A part of a link with its %-escapes read until none is left, or None if that takes too long."""
-    for _ in range(MAX_ESCAPED):
-        plain = unquote_to_bytes(part)
-        if plain == part:
-            return part
-        part = plain
-    return None
+    return f"{target['place']}, {local_kind(target['value'])}"
 
 
 def below(path, folder):
@@ -609,8 +770,8 @@ def replacement_for(old, folder):
         raise ValueError("the rewritten link would change length or leave unbalanced parentheses")
     still = local_kind(unescaped(new))
     if still:
-        raise ValueError("a folder or file name that begins with ~ would still read as a path into a home folder" if still == "home path"
-                         else f"the new link would still be a {still}")
+        raise ValueError(f"the new link would still fail the check ({still}), because of a name that begins with ~ or holds a sign this "
+                         "tool does not read, or because of what stands behind the ? or #")
     path = unquote_to_bytes(unescaped(path))
     return new, unescaped(kept).decode("latin-1"), (host, path if host else os.path.realpath(path))
 
@@ -634,7 +795,7 @@ def fix(src, out, record_path, expected, allowed=frozenset()):
                   and unescaped(data[t["span"][0]:t["span"][1]]) == t["value"]]
     if len(rewritable) != len(local):
         first = next(t for t in local if t not in rewritable)
-        raise SystemExit(f"{label(first, found)}: " + (
+        raise SystemExit(f"{label(first)}: " + (
             "this link cannot be rewritten: look at it, then remove it or allow it (--allow)" if local_kind(first["value"]) in ALLOWABLE
             else "this link cannot be rewritten: only file:// links in direct literal strings can be, with no escapes but those of "
             "parentheses, no space at an end and no control characters"))
@@ -648,13 +809,17 @@ def fix(src, out, record_path, expected, allowed=frozenset()):
             if files.setdefault(unquote_to_bytes(name.encode("latin-1")), file) != file:
                 raise ValueError("links to two different files would become the same link")
         except ValueError as error:
-            raise SystemExit(f"{label(target, found)}: {error}") from None
+            raise SystemExit(f"{label(target)}: {error}") from None
         new[start:end] = replacement
         spans.append((start, end))
         names.append(name)
         if file != (b"", os.path.realpath(os.path.join(os.fsencode(src.parent), unquote_to_bytes(name.encode("latin-1"))))):
+            last = unquote_to_bytes(name.encode("latin-1")).lstrip(b".")
             if not file[0] and os.path.isdir(file[1]):
-                raise SystemExit(f"{label(target, found)}: the link leads to a folder outside the PDF's, and its name would stay")
+                raise SystemExit(f"{label(target)}: the link leads to a folder outside the PDF's, and its name would stay")
+            if b"." not in last and (file[0] or not os.path.exists(file[1])):
+                raise SystemExit(f"{label(target)}: there is no such file here and its name has no ending such as .md, so it could be "
+                                 "the name of a folder, which would stay")
             elsewhere.append(name)
     changed = [i for i in range(len(data)) if data[i] != new[i]]
     if any(not any(s <= i < e for s, e in spans) for i in changed):
@@ -672,7 +837,7 @@ def fix(src, out, record_path, expected, allowed=frozenset()):
     with record_path.open("x", encoding="utf-8") as handle:
         handle.write(json.dumps(record, indent=1) + "\n")
     print(json.dumps({k: record[k] for k in ("input_sha256", "output_sha256", "links_rewritten", "links_that_led_elsewhere",
-                                             "bytes_changed")}))
+                                             "bytes_changed", "links_allowed") if k in record}))
     if elsewhere:
         print("These links led to files outside the PDF's folder and now look for a file of that name beside the PDF: "
               + ", ".join(ascii(name) for name in dict.fromkeys(elsewhere)), file=sys.stderr)
@@ -685,9 +850,11 @@ def main(argv):
         return 0
     mode, rest, allowed = argv[0] if argv else "", argv[1:], set()
     while len(rest) > 1 and rest[0] == "--allow":
-        allowed.add(os.fsencode(rest[1]).strip(AROUND))
+        allowed.add(os.fsencode(rest[1]))
         rest = rest[2:]
-    if mode == "check" and rest and rest[0] != "--allow":
+    if any(word.startswith("--") for word in rest):                       # an option behind a file name, or an unknown one
+        raise SystemExit(__doc__)
+    if mode == "check" and rest:
         return check(rest, allowed)
     if mode == "fix" and len(rest) == 4 and rest[3].isdigit():
         return fix(Path(rest[0]), Path(rest[1]), Path(rest[2]), int(rest[3]), allowed)
