@@ -63,7 +63,8 @@ places. Exit status: 0 nothing is missing, 1 something is, 2 the two could not b
 python3 pdf_relative_links.py check paper.pdf
 ```
 
-To see the links and their pages, run `pdfinfo -url paper.pdf`. That list shows your folder names, so do not share it.
+If a link fails, the check says on which page and of which kind it is. To see the links themselves, run
+`pdfinfo -url paper.pdf`. That list shows your folder names, so do not share it.
 
 If the check fails with local targets, rewrite them, giving the count the report shows as `local_targets`. Run `fix` while
 the PDF lies beside its files, and keep the new PDF in the same folder. So go to the PDF's folder, not the script's, and
@@ -81,20 +82,22 @@ put each file beside the PDF, or change the link before printing. If another fil
 link opens that one.
 
 A link for another program, such as `zotero://select/items/1`, and a link with `..` fail too, because the tool cannot know
-what they show. Look at the link. If it may stay, allow it, written as it stands in the PDF; `fix` takes the same option:
+what they show. Look at the link. If it may stay, allow it, written exactly as it stands in the PDF; `fix` takes the same
+option, and it always comes before the file names:
 
 ```text
 python3 pdf_relative_links.py check --allow "zotero://select/items/1" paper.pdf
 ```
 
-If `fix` refuses a link, it gives the page. Change or remove that link in the HTML or Markdown and print again.
+If `fix` refuses a link, it gives the page, or says that the link is a bookmark or stands outside the pages. Change or remove
+that link in the HTML or Markdown and print again.
 A link with a section mark (`NOTES.md#part2`) is refused for about half of all folder paths, because the new link must be
 exactly as long as the old one. Without the mark it goes through.
 
 Exit status: 0 when every PDF passes (or a fix succeeds), 1 when a check fails or a fix is refused, 2 on an unexpected
-error, which prints only the error's class. A pass means that every link is of a kind known to lead to no place on a
-computer, or was allowed by you, and that no action opens another file. It does not mean that every link leads somewhere:
-the tool does not look for that.
+error, which prints only the error's class. A pass means that every link has the shape of one that leads to no place
+on a computer, or was allowed by you, and that no action opens another file. It does not mean that every link leads
+somewhere, nor that no folder is named inside a web address: the tool does not look for that.
 
 The report names the PDFs as you gave them. The fix record names them by file name and lists what is kept of each link.
 Review both before sharing them.
@@ -120,19 +123,29 @@ reported for the VS Code extension [Markdown PDF](https://github.com/yzane/vscod
 ## Commands of `pdf_relative_links.py`
 
 - `check [--allow LINK ...] PDF [PDF ...]` reads each PDF with a strict parser that accepts one narrow kind of file (see its
-  limits below), and reads every link target held in a `/URI` entry. These pass: `http`, `https`, `ftp`, `mailto`, `tel`,
-  `doi`, `urn` and `swh` addresses, places in the PDF itself, and relative links without `..`. Every other link counts as
-  local and fails the PDF: a `file:` link, a Windows drive or UNC path, an absolute or `~` path, a path with `..`, and an
-  address for any other program, such as `vscode://file/home/<you>/NOTES.md`. Only the last two can be allowed. A PDF also
+  limits below), and reads every link target held in a `/URI` entry. A link passes only if the whole of it has one of these
+  shapes:
+  - an `http`, `https` or `ftp` address whose computer has a name with a dot, such as `example.org`, and not one kept for
+    local networks, such as `.local`;
+  - a `mailto`, `tel`, `doi`, `urn` or `swh` address in its basic form;
+  - a place in the PDF itself, or a relative link down from the PDF's folder, without `..`, by names that can be seen.
+
+  Every other link counts as local and fails the PDF: a `file:` link, a Windows drive or UNC path, an absolute path (`//name/...`
+  too), a path into a home folder, a path with `..`, an address with `localhost`, a bare name or numbers for its computer, and an
+  address for any other program. Only a path with `..` and a link of another kind can be allowed. Before that the tool takes out
+  everything that cannot be seen; if a path on a disk is left, or a way into somebody's home folder, as in
+  `vscode://file/home/<you>/NOTES.md`, or if the link cannot be read, it can never be allowed. A PDF also
   fails when an action can open another file (Launch, GoToR, GoToE, ImportData, SubmitForm, Thread, Sound, Movie,
   Rendition). The tool cross-checks its own reading with poppler's `pdfinfo -url`, and fails when `pdfinfo` cannot run,
   reports any error, or finds more local targets than its own reading. It prints one JSON report, which gives for each PDF
-  the number of link targets and how many are local, of which kinds, without the targets themselves.
+  the number of link targets and how many are local, of which kinds, without the targets themselves; the pages stand in one
+  line on the error output.
 - `fix [--allow LINK ...] IN.pdf OUT.pdf RECORD.json EXPECTED_COUNT` rewrites each `file://` link as a relative link of the
   same byte length (`./` padding, then the path from the PDF's folder or the file name, then the query and fragment), so no
   object moves and the cross-reference table stays valid. It refuses to overwrite files. It refuses a PDF it cannot read
-  fully, every other link that `check` would fail, a link it cannot rewrite exactly, a link to a folder outside the PDF's,
-  and links to two different files that would become the same link. It fails unless exactly `EXPECTED_COUNT` links change,
+  fully, every other link that `check` would fail, a link it cannot rewrite exactly, a link to a folder outside the PDF's, a
+  link whose file is not on this computer and has no ending such as `.md`, because it could be a folder, and links to two
+  different files that would become the same link. It fails unless exactly `EXPECTED_COUNT` links change,
   checks that no byte outside the rewritten links changed, re-checks the result and writes a record.
 - `vocabulary` prints the fixed words the report may use.
 
@@ -148,7 +161,8 @@ fails.
 - It reads Markdown by rules of its own and not with a full parser. On 288 real texts with 216 links it found every link
   that pandoc found, and one more. In doubt it reads a link too many: code that is only indented, or that nothing closes,
   is read like text, and so is an HTML link that Markdown itself would not accept. A badly broken text can still hide a link
-  from it.
+  from it, and so can a list directly under an HTML table. In HTML it overlooks addresses that begin with `//`, a page's
+  `<base>`, and links inside SVG pictures.
 - It says how many web addresses it left out because they stand in code, in comments or in the settings at the top, and in
   which lines, so you can see whether one of them was meant as a link. An address that stands bare in the text is not
   counted, though some programs make a link of it.
@@ -165,15 +179,22 @@ fails.
   by Chromium.
 - It also reports `incomplete` when `pdfinfo` reports an error that has nothing to do with links, such as an annotation
   without a rectangle.
-- It reads link targets and action types only. It does not inspect JavaScript, metadata, embedded files or page text, such
-  as the words of a link. It does not look into an address of a kind that passes, nor behind the `?` or `#` of a relative
-  link: `https://example.org/?file=/home/<you>/NOTES.md` passes.
-- It judges a link by its kind, not by what it does, so it fails harmless links too, until you allow them.
+- It reads link targets and action types only. It does not inspect JavaScript, metadata, embedded files and their names, or
+  page text, such as the words of a link.
+- It does not look into an address that passes: `https://example.org/?file=/home/<you>/NOTES.md` and
+  `mailto:a@example.org?subject=/home/<you>/` pass. If the PDF sets a web address as its base, its relative links are web
+  addresses, whatever they hold.
+- It judges a link by its shape, not by what it does, so it fails harmless links too: most of them until you allow them,
+  but `//example.org/page` and a link into a folder such as `/home/name/` in another program's address always. Write the
+  first with `https:`. An address for another program can name a folder of yours that the tool does not know as one: look
+  before you allow it. Under a base that is no web address, the base, the link and both together each have to be allowed.
+- Names in a relative link may use the letters and digits of every script, dashes and quotation marks. Other signs that are
+  not ASCII, such as `…`, fail and cannot be allowed.
 - `fix` rewrites only `file://` links held in direct literal strings with no escapes but `\(` and `\)`. When the padding
   is odd it adds an empty fragment `#` to a link that has none, and refuses a link that already has a fragment; whether
   every PDF viewer follows such a link has not been established.
-- `fix` keeps the last part of a link's path as a file name. If that is a folder that does not exist on this computer, and
-  the link has no slash at its end, the folder's name stays in the PDF.
+- `fix` keeps the last part of a link's path as a file name. If that is a folder that does not exist on this computer, or on
+  another one, and has a dot in its name, such as `j.smith`, the name stays in the PDF.
 - `fix` writes the new PDF and its record as two files, one after the other, so an interruption can leave the PDF without
   its record.
 - It is not a general PDF sanitiser; use a metadata tool and your own review for the rest of the file.
@@ -202,7 +223,7 @@ reports an error for, and is cross-checked by poppler; and a repair that changes
 python3 -m unittest discover -s tests
 ```
 
-108 tests on synthetic PDFs, writing only into temporary folders: 62 for `pdf_relative_links.py`, 46 for `missing_links.py`.
+117 tests on synthetic PDFs, writing only into temporary folders: 69 for `pdf_relative_links.py`, 48 for `missing_links.py`.
 
 ## Changes
 

@@ -4,18 +4,25 @@ What to do or to know after an update, newest first.
 
 ## 1 January 2027
 
-- `check` passes only the kinds of link that are known to lead to no place on a computer: `http`, `https`, `ftp`, `mailto`,
-  `tel`, `doi`, `urn` and `swh` addresses, places in the PDF itself, and relative links without `..`. Every other link fails.
-  Before, a `file://` link with a space before it passed, and so did a link for another program that names your folders, such
-  as `vscode://file/home/<you>/NOTES.md`. Check a PDF again if it may hold such a link.
-- Harmless links of other kinds fail now too, such as `zotero://select/items/1` or `../other/NOTES.md`. Look at the link, then
-  allow it with `--allow`, in `check` and in `fix`.
+- `check` passes a link only if the whole of it has the shape of one that leads to no place on a computer: a web or `ftp`
+  address with a real computer's name, a `mailto`, `tel`, `doi`, `urn` or `swh` address, a place in the PDF itself, or a
+  relative link without `..`. Every other link fails. Before, a `file://` link with a space before it passed, and so did a link
+  for another program that names your folders, such as `vscode://file/home/<you>/NOTES.md`. Check a PDF again if it may hold
+  such a link.
+- Some harmless links fail now too, such as `zotero://select/items/1`, `../other/NOTES.md`, `http://localhost:8000/` or
+  `page.html?next=/start`. Look at the link, then allow it with `--allow`, in `check` and in `fix`. A path on a disk can never
+  be allowed, nor a link into somebody's home folder or one that holds signs that cannot be seen.
 - `fix` refuses every link that `check` fails and that it cannot rewrite. Before, it left some in the copy without a word. It
-  also refuses a `file://` link with a space at an end or a control character, and a link to a folder outside the PDF's.
-- When `fix` refuses a link, it gives the page and the kind, no longer the last part of the path, which could be a name.
-- The report of `check` has two new fixed words for kinds, `link of another kind` and `path with ..`.
-- `missing_links.py` sees a link that goes over two lines of a quotation, the definition of a link whose label goes over two
-  lines, and an HTML link without quotation marks whose address holds a `=`. Before, it overlooked them, or cut the address.
+  also refuses a `file://` link with a space at an end or a control character, a link to a folder outside the PDF's, and one
+  to a name without an ending, such as `LICENSE`, if that file is not on this computer: it could be a folder.
+- When `check` fails a link or `fix` refuses one, it gives the page and the kind, no longer the last part of the path, which
+  could be a name. In `check` this is one line on the error output; the report's fields are as before.
+- The report of `check` has three new fixed words for kinds: `link of another kind`, `path with ..` and
+  `link that cannot be read`.
+- An option behind a file name, or an unknown one, is an error now.
+- `missing_links.py` sees links it overlooked or cut: a link that goes over two lines of a quotation, the definition of a link
+  whose label goes over two lines, a link around a line that looks like a definition, and an HTML link without quotation marks
+  whose address holds a `=`, a quotation mark or a backtick.
 
 ## 25 December 2026
 
