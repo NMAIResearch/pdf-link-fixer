@@ -4,14 +4,18 @@ What to do or to know after an update, newest first.
 
 ## 1 January 2027
 
-- `check` also fails a PDF with a link that a browser still reads as local, such as a `file://` link with a space before it, and
-  a PDF with an address for another program that carries a path on your disk, such as `vscode://file/home/<you>/NOTES.md`.
-  Before, both passed. Check a PDF again if it may hold such a link.
-- `fix` refuses these links. Before, it left them in the copy without a word.
-- `missing_links.py` sees a link that goes over two lines of a quotation, and the definition of a link whose label goes over two
-  lines. Before, it overlooked them.
-- In an HTML text, `missing_links.py` reads an address without quotation marks to its end. Before, it cut the address at the
-  first `=` and named a link as missing that was there.
+- `check` passes only the kinds of link that are known to lead to no place on a computer: `http`, `https`, `ftp`, `mailto`,
+  `tel`, `doi`, `urn` and `swh` addresses, places in the PDF itself, and relative links without `..`. Every other link fails.
+  Before, a `file://` link with a space before it passed, and so did a link for another program that names your folders, such
+  as `vscode://file/home/<you>/NOTES.md`. Check a PDF again if it may hold such a link.
+- Harmless links of other kinds fail now too, such as `zotero://select/items/1` or `../other/NOTES.md`. Look at the link, then
+  allow it with `--allow`, in `check` and in `fix`.
+- `fix` refuses every link that `check` fails and that it cannot rewrite. Before, it left some in the copy without a word. It
+  also refuses a `file://` link with a space at an end or a control character, and a link to a folder outside the PDF's.
+- When `fix` refuses a link, it gives the page and the kind, no longer the last part of the path, which could be a name.
+- The report of `check` has two new fixed words for kinds, `link of another kind` and `path with ..`.
+- `missing_links.py` sees a link that goes over two lines of a quotation, the definition of a link whose label goes over two
+  lines, and an HTML link without quotation marks whose address holds a `=`. Before, it overlooked them, or cut the address.
 
 ## 25 December 2026
 

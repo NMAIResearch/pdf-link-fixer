@@ -80,13 +80,21 @@ the PDF. A link to any other file, or to one on another computer, keeps only the
 put each file beside the PDF, or change the link before printing. If another file of that name already lies there, the
 link opens that one.
 
-If `fix` refuses a link, change or remove that link in the HTML or Markdown and print again. A link with a section mark
-(`NOTES.md#part2`) is refused for about half of all folder paths, because the new link must be exactly as long as the old
-one. Without the mark it goes through.
+A link for another program, such as `zotero://select/items/1`, and a link with `..` fail too, because the tool cannot know
+what they show. Look at the link. If it may stay, allow it, written as it stands in the PDF; `fix` takes the same option:
+
+```text
+python3 pdf_relative_links.py check --allow "zotero://select/items/1" paper.pdf
+```
+
+If `fix` refuses a link, it gives the page. Change or remove that link in the HTML or Markdown and print again.
+A link with a section mark (`NOTES.md#part2`) is refused for about half of all folder paths, because the new link must be
+exactly as long as the old one. Without the mark it goes through.
 
 Exit status: 0 when every PDF passes (or a fix succeeds), 1 when a check fails or a fix is refused, 2 on an unexpected
-error, which prints only the error's class. A pass means that the tool found no link target that is a local path or opens
-another file (see its limits below). It does not mean that every link leads to a file: the tool does not look for that.
+error, which prints only the error's class. A pass means that every link is of a kind known to lead to no place on a
+computer, or was allowed by you, and that no action opens another file. It does not mean that every link leads somewhere:
+the tool does not look for that.
 
 The report names the PDFs as you gave them. The fix record names them by file name and lists what is kept of each link.
 Review both before sharing them.
@@ -111,20 +119,21 @@ reported for the VS Code extension [Markdown PDF](https://github.com/yzane/vscod
 
 ## Commands of `pdf_relative_links.py`
 
-- `check PDF [PDF ...]` reads each PDF with a strict parser that accepts one narrow kind of file (see its limits below),
-  and reads every link target held in a `/URI` entry. It fails a PDF when a target is local (a `file:` link, a Windows
-  drive or UNC path, an absolute or `~` path, a relative path that climbs into a home folder, or an address for another
-  program that carries one of these, such as `vscode://file/home/<you>/NOTES.md`) or when an action can open another file
-  (Launch, GoToR, GoToE, ImportData, SubmitForm, Thread, Sound, Movie, Rendition). It cross-checks its own reading with
-  poppler's `pdfinfo -url`, and fails when `pdfinfo` cannot run, reports any error, or finds more local targets than its
-  own reading. It prints one JSON report, which gives for each PDF the number of link targets and how
-  many are local, of which kinds, without the targets themselves.
-- `fix IN.pdf OUT.pdf RECORD.json EXPECTED_COUNT` rewrites each `file://` link as a relative link of the same byte
-  length (`./` padding, then the path from the PDF's folder or the file name, then the query and fragment), so no object
-  moves and the cross-reference table stays valid. It refuses to overwrite files. It refuses a PDF it cannot read fully, a
-  link it cannot rewrite exactly, and links to two different files that would become the same link. It fails unless
-  exactly `EXPECTED_COUNT` links change, checks that no byte outside the rewritten links changed, re-checks the result and
-  writes a record.
+- `check [--allow LINK ...] PDF [PDF ...]` reads each PDF with a strict parser that accepts one narrow kind of file (see its
+  limits below), and reads every link target held in a `/URI` entry. These pass: `http`, `https`, `ftp`, `mailto`, `tel`,
+  `doi`, `urn` and `swh` addresses, places in the PDF itself, and relative links without `..`. Every other link counts as
+  local and fails the PDF: a `file:` link, a Windows drive or UNC path, an absolute or `~` path, a path with `..`, and an
+  address for any other program, such as `vscode://file/home/<you>/NOTES.md`. Only the last two can be allowed. A PDF also
+  fails when an action can open another file (Launch, GoToR, GoToE, ImportData, SubmitForm, Thread, Sound, Movie,
+  Rendition). The tool cross-checks its own reading with poppler's `pdfinfo -url`, and fails when `pdfinfo` cannot run,
+  reports any error, or finds more local targets than its own reading. It prints one JSON report, which gives for each PDF
+  the number of link targets and how many are local, of which kinds, without the targets themselves.
+- `fix [--allow LINK ...] IN.pdf OUT.pdf RECORD.json EXPECTED_COUNT` rewrites each `file://` link as a relative link of the
+  same byte length (`./` padding, then the path from the PDF's folder or the file name, then the query and fragment), so no
+  object moves and the cross-reference table stays valid. It refuses to overwrite files. It refuses a PDF it cannot read
+  fully, every other link that `check` would fail, a link it cannot rewrite exactly, a link to a folder outside the PDF's,
+  and links to two different files that would become the same link. It fails unless exactly `EXPECTED_COUNT` links change,
+  checks that no byte outside the rewritten links changed, re-checks the result and writes a record.
 - `vocabulary` prints the fixed words the report may use.
 
 A PDF that the parser does not fully accept, or that `pdfinfo` reports an error for, is reported `incomplete`, which also
@@ -136,9 +145,10 @@ fails.
 
 - It compares addresses, not places. A link that stands on the wrong words passes, and a link that runs over two lines
   counts twice in the PDF, which can hide the loss of another link to the same address.
-- It reads Markdown by rules of its own and not with a full parser. On 263 real texts with 1,209 links it found the same
-  links as pandoc. In doubt it reads a link too many: code that is only indented, or that nothing closes, is read like
-  text. A badly broken text can still hide a link from it.
+- It reads Markdown by rules of its own and not with a full parser. On 288 real texts with 216 links it found every link
+  that pandoc found, and one more. In doubt it reads a link too many: code that is only indented, or that nothing closes,
+  is read like text, and so is an HTML link that Markdown itself would not accept. A badly broken text can still hide a link
+  from it.
 - It says how many web addresses it left out because they stand in code, in comments or in the settings at the top, and in
   which lines, so you can see whether one of them was meant as a link. An address that stands bare in the text is not
   counted, though some programs make a link of it.
@@ -151,19 +161,19 @@ fails.
 - It accepts one narrow kind of file: a single revision with a classic cross-reference table and direct stream lengths.
   PDFs that use object or cross-reference streams, incremental updates, encryption or indirect stream lengths are reported
   `incomplete`.
-- Its first version read every one of 117 PDFs printed by Chromium (Skia/PDF m149 to m155). The version of 23 December 2026
-  was tried on synthetic PDFs and on one small print from Chromium (Skia/PDF m160).
+- It was tried on synthetic PDFs and on the 91 different PDFs that NMAI Research has published, at least 86 of them printed
+  by Chromium.
 - It also reports `incomplete` when `pdfinfo` reports an error that has nothing to do with links, such as an annotation
   without a rectangle.
 - It reads link targets and action types only. It does not inspect JavaScript, metadata, embedded files or page text, such
-  as the words of a link, and it does not classify the query or fragment of a web, mail or relative link. A relative link
-  that leaves the PDF's folder without entering a home folder, such as `../other/NOTES.md`, passes.
-- It judges an address for another program by the path it carries, not by the program's name, and it can err both ways.
-  `things:///show` fails, though it names no file. `editor://open/srv/NOTES.md` passes: behind a name other than `file`
-  only a home or Users folder, `~` or a drive counts.
+  as the words of a link. It does not look into an address of a kind that passes, nor behind the `?` or `#` of a relative
+  link: `https://example.org/?file=/home/<you>/NOTES.md` passes.
+- It judges a link by its kind, not by what it does, so it fails harmless links too, until you allow them.
 - `fix` rewrites only `file://` links held in direct literal strings with no escapes but `\(` and `\)`. When the padding
   is odd it adds an empty fragment `#` to a link that has none, and refuses a link that already has a fragment; whether
   every PDF viewer follows such a link has not been established.
+- `fix` keeps the last part of a link's path as a file name. If that is a folder that does not exist on this computer, and
+  the link has no slash at its end, the folder's name stays in the PDF.
 - `fix` writes the new PDF and its record as two files, one after the other, so an interruption can leave the PDF without
   its record.
 - It is not a general PDF sanitiser; use a metadata tool and your own review for the rest of the file.
@@ -192,7 +202,7 @@ reports an error for, and is cross-checked by poppler; and a repair that changes
 python3 -m unittest discover -s tests
 ```
 
-99 tests on synthetic PDFs, writing only into temporary folders: 56 for `pdf_relative_links.py`, 43 for `missing_links.py`.
+108 tests on synthetic PDFs, writing only into temporary folders: 62 for `pdf_relative_links.py`, 46 for `missing_links.py`.
 
 ## Changes
 
@@ -202,7 +212,8 @@ run, in case a program of yours reads them.
 ## AI assistance and checks
 
 Written with AI assistance: Claude Opus 5.5 and Claude Opus 5.6 (Anthropic) in Claude Code. For the releases so far a model of
-another company (OpenAI or Google) read the changes, lately without running anything, but not the last corrections. Nobody
+another company (OpenAI or Google) read the changes, but not the last corrections. The links in `tests/link_cases.json` and
+some forms in the other tests come from such a reading by Gemini 4 Neon (Google). Nobody
 outside NMAI Research has checked it. The open points that a user can meet stand under "Limits" and "Requirements".
 
 ## Licence
