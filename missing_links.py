@@ -37,7 +37,7 @@ PIPE = re.compile(r"\\.|\|")
 TITLE = r"(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\))"
 DEFINITION = re.compile(r"\[(?!\^)((?:[^\[\]\\\n]|\\.|\\?\n)+)\]:"
                         r"[ \t]*(?:\n[ \t]*)?(<[^<>\n]*>|[^\s<]\S*)(?:[ \t]*(?:\n[ \t]*)?(?<=\s)" + TITLE + r")?[ \t]*$", re.M)
-TAG = re.compile(r"(?i)<(?:a|area)((?:\s+[a-z_:@][\w.:@-]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`][^\s\"'<>`]*))?)*)\s*/?>")
+TAG = re.compile(r"(?i)<(?:a|area)((?:\s+[a-z_:@][\w.:@-]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'>][^\s>]*))?)*)\s*/?>")
 ATTRIBUTE = re.compile(r"([^\s\"'>/=]+)(?:\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s\"'>][^\s>]*))?")      # as a browser reads it
 AUTOLINK = re.compile(r"(?i)<((?:https?://|mailto:)[^\s<>]*)>|<([\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+)>")
 SECOND = re.compile(r"\[((?:[^\[\]\\]|\\.)*)\]")
@@ -274,20 +274,25 @@ def in_pairs(address):
 def in_markdown(text):
     """((line, address) of every link in a Markdown text, lines of the web addresses left out)."""
     shown, mask, left_out, paragraphs = without_code(text)
-    known, mask = {}, list(mask)
+    known, mask, later = {}, list(mask), {}
     for i, end in paragraphs:
-        first = True                                                      # a definition over two lines stands only where its
-        while i < end:                                                    # paragraph begins; one on one line counts later too
-            line = shown.find("\n", i, end)
+        while i < end:                                                    # definitions stand only where their paragraph begins
+            m = DEFINITION.match(shown, i, end)
+            if not (m and label(m[1]) and in_pairs(m[2])):
+                break
+            known.setdefault(label(m[1]), m[2][1:-1] if m[2][0] == "<" else m[2])
+            mask[i:m.end()] = re.sub(r"[^\n]", " ", m[0])
+            i = SPACES.match(shown, min(m.end() + 1, end)).end()
+        while i < end:                                                    # some programs take one on a line of its own later too:
+            line = shown.find("\n", i, end)                               # it counts, and hides nothing of the text around it
             line = end if line < 0 else line
-            m = DEFINITION.match(shown, i, end if first else line)
-            if m and label(m[1]) and ("\n" not in m[0] or in_pairs(m[2])):
-                known.setdefault(label(m[1]), m[2][1:-1] if m[2][0] == "<" else m[2])
-                mask[i:m.end()] = re.sub(r"[^\n]", " ", m[0])
-                line = max(line, m.end())
-            else:
-                first = False
+            m = DEFINITION.match(shown, i, line)
+            if m and label(m[1]):
+                later[i] = label(m[1]), m[2][1:-1] if m[2][0] == "<" else m[2]
             i = SPACES.match(shown, min(line + 1, end)).end()
+    later = {i: pair for i, pair in later.items() if pair[0] not in known}
+    for words, address in later.values():
+        known.setdefault(words, address)
     mask, found, opened, i = "".join(mask), [], [], 0
 
     def add(place, address):
@@ -319,7 +324,7 @@ def in_markdown(text):
             start = opened.pop()
             picture = mask[start - 1:start] == "!" and mask[start - 2:start - 1] != "\\"
             address, end = destination(shown, i + 2) if mask[i + 1:i + 2] == "(" else (None, i + 1)
-            if address is None and known:
+            if address is None and known and start not in later:
                 second = SECOND.match(shown, i + 1, i + 3 + LONGEST_LABEL)
                 if second:
                     address, end = known.get(label(second[1])), second.end()

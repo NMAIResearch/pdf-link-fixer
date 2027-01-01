@@ -273,6 +273,23 @@ class MissingLinks(unittest.TestCase):
         self.assertEqual(self.addresses("[a] [b]\n\n[a]: https://example.org/a)\n[b]: https://example.org/b(\n"), ["https://example.org/a)", "https://example.org/b("])
         self.assertEqual(self.addresses("[a]\n\n[a]:\n<https://example.org/a b)>\n"), ["https://example.org/a b)"])
 
+    def test_a_definition_inside_a_paragraph_counts_and_hides_nothing(self):
+        """Some programs take one there, others read it as words; then a link around it still is a link."""
+        for text, addresses in (
+                ("[a\n[b]: https://example.org/1](https://example.org/2)", ["https://example.org/2"]), ("[a\n[b]: x](https://example.org/2)", ["https://example.org/2"]),
+                ("Words\n[b]: https://example.org/1\n\n[b]\n", ["https://example.org/1"]), ("Words\n[b]: https://example.org/1\n", []),
+                ("[b]: https://example.org/1\n\nWords\n[b]: https://example.org/2\n", ["https://example.org/1"]),
+                ("Words\n[b]: https://example.org/2\n\n[b]: https://example.org/1\n", ["https://example.org/1"]),
+                ("Words\n[b]: https://example.org/1\n[b]: https://example.org/2\n\n[b]\n", ["https://example.org/1"])):
+            with self.subTest(text):
+                self.assertEqual(self.addresses(text), addresses)
+
+    def test_an_address_without_quotation_marks_may_hold_other_signs(self):
+        for address in ("https://example.org/a`b", 'https://example.org/a"b', "https://example.org/a'b<c=d/"):
+            for text in (f"<div>\n<a href={address}>a</a>\n</div>\n", f"<div>\n<a class=x href={address} title=y>a</a>\n</div>\n"):
+                with self.subTest(text):
+                    self.assertEqual(self.addresses(text), [address])
+
     def test_what_only_looks_like_a_definition_hides_no_link(self):
         """Texts in which a former version of this program found a link less than the one before it."""
         first, second, third = "https://example.org/1", "https://example.org/2", "https://example.org/3"
