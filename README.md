@@ -112,16 +112,16 @@ python3 -m unittest discover -s tests
 
 See [CHANGELOG.md](CHANGELOG.md). Since 23 December 2026 the report of `check` uses other fixed words when `pdfinfo` cannot run, in case a program of yours reads them.
 
-## AI assistance and interests
+## AI assistance
 
 The author directed the work and approved this version for release.
 
-| Model, maker | Harness | Work done | Its maker's interest |
-|---|---|---|---|
-| Claude Opus 5.6, Anthropic | Claude Code, version not recorded | Program updates, link checker, tests, documentation | Anthropic makes AI models and coding tools; no direct product interest in PDF link repair. |
-| Claude Opus 5.5, Anthropic | Claude Code, version not recorded | Initial program, tests, documentation | As above |
-| Gemini 4 Neon, Google | Antigravity 1.6.5 | Review reading (links in `tests/link_cases.json` and some forms in other tests); draft of this page | Google makes AI models and Chromium, whose PDF output this tool inspects and rewrites. |
-| Claude Fable 5.2, Anthropic | Claude Code 2.1.358 | Planning, check of the draft | Anthropic makes AI models and coding tools; no direct product interest in PDF link repair. |
+| Model, maker | Harness | Work done |
+|---|---|---|
+| Claude Opus 5.6, Anthropic | Claude Code, version not recorded | Program updates, link checker, tests, documentation |
+| Claude Opus 5.5, Anthropic | Claude Code, version not recorded | Initial program, tests, documentation |
+| Gemini 4 Neon, Google | Antigravity 1.6.5 | Review reading (links in `tests/link_cases.json` and some forms in other tests); draft of this page |
+| Claude Fable 5.2, Anthropic | Claude Code 2.1.358 | Planning, check of the draft |
 
 These models are not neutral, and AI errors may survive review.
 
